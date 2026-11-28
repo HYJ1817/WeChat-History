@@ -1,6 +1,7 @@
 """Shared M0 snapshot/generation, schema identity and bounded-read contracts."""
 from __future__ import annotations
 
+import os
 import shutil
 import sqlite3
 import tempfile
@@ -75,6 +76,35 @@ class SnapshotGenerationTests(unittest.TestCase):
         self.assertEqual(second.signature, first.signature)
         self.assertFalse(self.cache.is_snapshot_current("message\\message_0.db", first))
         self.assertTrue(self.cache.is_snapshot_current("message\\message_0.db", second))
+
+    def test_same_size_rewrites_are_detected_even_when_the_mtime_tick_does_not_advance(self):
+        # Regression for the measured Windows failure mode: a same-size write
+        # committed and closed within one filesystem mtime tick must still
+        # invalidate the snapshot. The forced same-mtime case is what the
+        # content-bound signature exists to catch.
+        first = self.snapshot()
+        size = self.source.stat().st_size
+        replacement = b"y" * size
+        self.source.write_bytes(replacement)
+        self.assertFalse(self.cache.is_snapshot_current("message\\message_0.db", first))
+        # Even when the mtime is forced back to the captured tick, head/tail
+        # content binding still detects the rewrite.
+        second = self.snapshot()
+        self.assertTrue(self.cache.is_snapshot_current("message\\message_0.db", second))
+        self.source.write_bytes(b"z" * size)
+        stat = self.source.stat()
+        os.utime(self.source, ns=(stat.st_atime_ns, second.signature[1]))
+        self.assertFalse(self.cache.is_snapshot_current("message\\message_0.db", second))
+
+    def test_signature_covers_tail_content_beyond_the_head_span(self):
+        # Writes landing past the first hashed span must not pass undetected.
+        padding = b"p" * (200 * 1024)
+        self.source.write_bytes(padding)
+        first = self.snapshot()
+        body = bytearray(self.source.read_bytes())
+        body[-1] ^= 0xFF
+        self.source.write_bytes(bytes(body))
+        self.assertFalse(self.cache.is_snapshot_current("message\\message_0.db", first))
 
 
 class ReaderContractTests(unittest.TestCase):

@@ -183,11 +183,14 @@ class DatabaseSnapshot:
 
     This detects normal file updates, not adversarial timestamp-preserving
     mutation. Paths stay internal to the worker and are never protocol IDs.
+    The signature binds head/tail content so coarse mtime granularity cannot
+    hide a write; it is a staleness tripwire, not a tamper-proof hash of the
+    whole file.
     """
 
     path: Path
     generation: int
-    signature: tuple[int, int, int, int]
+    signature: tuple[int, int, int, int, str]
 
 
 class DecryptedDatabaseCache:
@@ -212,7 +215,7 @@ class DecryptedDatabaseCache:
         self._encrypted_root = self._root / "encrypted"
         self._decrypted_root = self._root / "decrypted"
         self._cache: dict[str, tuple[tuple[int, int, int, int], Path]] = {}
-        self._snapshot_signatures: dict[str, tuple[int, int, int, int]] = {}
+        self._snapshot_signatures: dict[str, tuple[int, int, int, int, str]] = {}
         self._generations: dict[str, int] = {}
         self._next_generation = 0
 
@@ -299,13 +302,29 @@ class DecryptedDatabaseCache:
         self._temp.cleanup()
 
 
-def _database_signature(source: Path) -> tuple[int, int, int, int]:
+# Head+tail span hashed into every snapshot signature. Small enough that even
+# a multi-MiB shard costs well under a millisecond per validation, large enough
+# that realistic writes (header/page-1 bookkeeping, freelist and leaf pages at
+# either end of the file, or any size change) cannot pass undetected merely
+# because the filesystem mtime tick did not advance.
+_SIGNATURE_SPAN = 65536
+
+
+def _database_signature(source: Path) -> tuple[int, int, int, int, str]:
     source_stat = source.stat()
+    size = source_stat.st_size
+    span = min(_SIGNATURE_SPAN, size)
+    digest = hashlib.sha256()
+    with source.open("rb") as stream:
+        digest.update(stream.read(span))
+        if size > span:
+            stream.seek(-span, os.SEEK_END)
+            digest.update(stream.read(span))
     wal = source.with_name(source.name + "-wal")
     if wal.is_file():
         wal_stat = wal.stat()
-        return source_stat.st_size, source_stat.st_mtime_ns, wal_stat.st_size, wal_stat.st_mtime_ns
-    return source_stat.st_size, source_stat.st_mtime_ns, 0, 0
+        return source_stat.st_size, source_stat.st_mtime_ns, wal_stat.st_size, wal_stat.st_mtime_ns, digest.hexdigest()
+    return source_stat.st_size, source_stat.st_mtime_ns, 0, 0, digest.hexdigest()
 
 
 if os.name == "nt":
