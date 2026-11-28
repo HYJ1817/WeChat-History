@@ -345,11 +345,15 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
 
 脚本测量可用的 production reader/parser、legacy/B1 source 路径、Top-K/cache helper，以及 B2/B3 生产 helper 与 worker serializer；直接调用 helper 并序列化结果，不经过 `handle_get_messages_page`、worker JSONL stdio 或 Native UI，不是实际端到端 benchmark。B2/B3 首次/续页协议和 Native 有界窗口另由独立合成 worker/Native 集成测试覆盖；不能拿 A 的缓存续页冒充 B3 验收。媒体只计数 stub 调用，无真实恢复/转写；解密/复制时间为 `null`（未测量），不能写成 0 ms。SQLite fixture 是明文、合成结构，不证明真实微信 schema 兼容。生产候选/扫描/软期限仍可能使大配置明确失败，而非静默放宽限制。仅同机同配置比较，不能提前宣传“百万条秒搜”。
 
+发布前硬化补充的 B3 矩阵可用 `--cases b3_keyword_first b3_keyword_dense_first b3_keyword_none_first b3_keyword_continuation b3_keyword_multiple_sessions b3_keyword_ttl b3_cache_near b3_cache_overflow` 单独选择；`--self-test` 也包含这些场景。前三项分别是 sparse、dense、no-match。多查询场景验证同一缓存同时保留 sparse/dense 两个独立快照，并对两者续页；不是并发执行 worker 请求。TTL 用测试时钟推进到生产 600 秒过期边界，不实际等待十分钟。near/overflow 通过合成内存 offline `SearchDocument` corpus 压测生产 helper 的默认 32 MiB 账本，不是 SQLite 导入、worker stdio 或 Native UI 测量。overflow 必须在扫描期返回 `SEARCH_CACHE_LIMIT`，关闭迭代器、释放未发布资源，并在同一进程重查成功。
+
+报告分别保留扫描、缓存发布、首屏生成、continuation direct（含本地响应序列化）和 setup 的耗时；near 的完整操作还包含显式 clear，overflow 的 fixture 构造/定容与失败扫描、重查分开计时。`cache_accounted_bytes` 是缓存账本；Windows 的 `process_high_water_working_set_bytes` 来自 PSAPI `PeakWorkingSetSize`，包含进程启动、导入、setup 与历史分配，不是请求增量或 RSS 上限。`physical_sql_rows_scanned:null` 明确表示未测 SQLite 实际物理扫描行数。续页断言零 source scan、transform、media、parser、decode、transcript、数据库获取及 SQL；允许无需 SQL 的来源签名复核。原始 JSON 另含完整计数、查询计划、源码/fixture 哈希和实际命令。
+
 当前分支有 worker JSON-lines 合成协议测试，覆盖 A 三来源搜索/上下文、B2 三来源游标、B3 三来源关键词快照及切源失效；Python reader/parser/cache、XML 安全和导出隔离由合成/单元测试覆盖；Native 有工作流、ViewModel 与真实子进程合成集成测试。合成与离线 fixture 的结果不证明真实微信账户/数据库版本兼容、真实账户解密或真实数据上的性能。匿名真实结构样本只能由用户自愿提供。
 
 #### 已验证记录与尚未验证边界
 
-- 后端 Python 全量测试：370/370 通过，0 跳过。共享查询缓存账本相关 4 项回归由失败修正为通过；完整 locator/projection 在 A 扫描阶段即时计账。默认 32 MiB 下，1000 条各约 60 KiB 的转发投影触发 `SEARCH_CACHE_LIMIT` 并释放本次缓存资源；常规 1005 命中仍保留准确 `total`、前 1000 条 Top-K、`truncated` 与 `coverage`。
+- 后端 Python 全量测试：387/387 通过，0 跳过（本分支新增 17 项 stdio/端到端与缓存边界回归；其中共享查询缓存账本一项修正了既有的过期时间平局回归）。完整 locator/projection 在 A 扫描阶段即时计账。默认 32 MiB 下，1000 条各约 60 KiB 的转发投影触发 `SEARCH_CACHE_LIMIT` 并释放本次缓存资源；常规 1005 命中仍保留准确 `total`、前 1000 条 Top-K、`truncated` 与 `coverage`。
 - Demo stdio 合成协议新增覆盖：会话 TTL；切源/版本变化销毁旧页会话；失败导入保留原来源；双向分页并允许续页使用不同 `limit`；精确日期范围的 `total` 与平局顺序；legacy 兼容，以及 A/B3 基于同一来源 snapshot 并共用查询缓存账本。
 - Native P2/P3 全量测试：236/236 通过。WinUI 隔离构建：0 警告、0 错误。
 - 真实 UI 脚本对离线 fixture 完成验收：通过真实文件 picker 导入 fixture；B2 连续下一页跨越 20 页窗口、淘汰后仍可 previous；全局搜索定位精确 hit context 并返回同一组结果；应用退出码为 0 且 worker 已回收。某张 `PrintWindow` previous-footer 截图可能早于重绘；该项结论以 UIA 状态及运行报告为准，不以该截图单独判定。
@@ -365,6 +369,7 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
   - B3 sparse：25,000 个候选、`total=207`；首次完整扫描 `1112.94 ms`，响应 `18,650 B`，查询缓存账本 `1,095,092 B`。body/doc/transform/decode 各 25,000 次，parser 3,000 次，媒体 stub 5,000 次（图片/语音各 2,500），transcript 0 次，SQL 28 次，progress 2,672 次。续页 direct `1.596 ms`、响应 `19,998 B`、缓存账本不变；row/doc/body/keyset/transform/decode/media/transcript/parser/SQL/db-acquisition 均为 0，snapshot validation 为 4。该独立续页场景的前置 setup 扫描另耗 `1099.75 ms`，不包含在 direct 续页耗时内。
   - 完整性与边界：8 个源码文件的 SHA-256 未变；生成的 4-shard fixture 测量前后未变，现已删除。EXPLAIN 显示 `idx_raw` range 加 `TEMP B-TREE` sort；Python 的 204 个 keyset 候选不是 SQLite 实际扫描行数，SQL progress 也不能替代物理扫描行数。本次未测 `handle_get_messages_page`、JSONL stdio/UI、SQLite 实际扫描行数、OS-cold cache、tracemalloc 或真实微信；dense、no-match 及其他规模仍无已确认测量。32 MiB 查询缓存账本不等于 RSS，不能由上述 helper 结果推断 UI 或真实微信已验证。
 - 尚未验证：卡片展开的实际交互、人工中文 IME、完整布局/无障碍矩阵、真实微信连接及真实微信数据库版本兼容。真实源只处理当前 adapter 发现且能读取的内容；逐分片版本校验不构成跨分片原子快照保证。发布前应继续分别记录这些边界，不能用合成 fixture、单测或 UI 离线验收代替。
+- 失效检测签名（2026-11-28 实测，Windows 11 `10.0.26200` / NTFS `%TEMP%`）：`is_snapshot_current` 的签名为 `(主库大小, 主库 mtime_ns, WAL 大小, WAL mtime_ns, 主库头尾各 64 KiB 的 SHA-256)`。增加内容绑定的直接原因：本机实测文件系统 mtime 刻度远粗于一次快速提交——写入后立即关闭且未改变大小的数据库有相当比例（同长度 UPDATE 实测 15/60、插入新行 28/100、journal 模式切换 2/40 次实验）停留在同一时间刻度，使该次变化逃过纯元数据签名；真实微信重启后写入再退出的形态（主库被 checkpoint 回写、WAL 已删除）同样受影响（实测 15–18%）。补入头尾内容哈希后，以上形态 180/180 次实验全部被检测到，4 分片共 1.7 MiB 的完整校验成本实测约 1.4 ms，续页开销可忽略。边界依旧存在：哈希只覆盖头尾各 64 KiB，理论上一次恰好落在未采样中段、不改变大小且在 checkpoint 后不留 WAL 痕迹的写入仍可能逃逸；签名依然是失效绊线而不是全文件的防篡改证明，与"签名不是对抗所有时间戳篡改的安全快照"同级。对抗性回写原始数据库属明确不防护范围（本工具从不写原始数据库；解密副本位于 worker 私有目录且只读打开，真实微信无法回写它，因此攻击面仅为原始库本身的写入检测）。
 
 ## 错误码
 
