@@ -238,14 +238,18 @@ class SharedSearchMemoryTests(unittest.TestCase):
         self.assertEqual(closed, [True])
         self.assertEqual(self.budget.bytes_used, 0)
 
-    def test_projection_sidecars_share_the_ledger_with_existing_a_and_b3_sessions(self):
+    @patch.object(search.time, "monotonic", return_value=1000.0)
+    def test_projection_sidecars_share_the_ledger_with_existing_a_and_b3_sessions(self, monotonic):
         a_cache, b_cache = search.SearchCache(), search.KeywordPageCache()
         oldest = a_cache.create("demo", "sid", *self.scan([document(0, sender="x" * 2_000)]), ())
+        # Cross-cache eviction compares expiry times; coarse clock ticks can tie.
+        monotonic.return_value += 1.0
         entries, total, candidates = search.scan_keyword_documents(
             [document(1)], "needle", "asc", deadline=time.monotonic() + 20,
         )
         criteria = search.KeywordSearchCriteria("needle", None, None, "asc")
         b_session = b_cache.create("demo", "sid", entries, total, candidates, (), criteria)
+        self.assertLess(oldest.expires_at, b_session.expires_at)
         del entries
         projections = []
 
