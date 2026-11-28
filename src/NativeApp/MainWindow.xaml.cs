@@ -116,7 +116,10 @@ public sealed partial class MainWindow : Window
         bool compact = e.NewSize.Width < 1140;
         ConversationColumn.Width = new GridLength(compact ? 216 : 252);
         ExportColumn.Width = new GridLength(compact ? 0 : 324);
-        ExportRow.Height = compact ? new GridLength(286) : new GridLength(0);
+        // At the supported 940x640 minimum, a fixed 286px detail row leaves no
+        // space for the message viewport beneath its filters. Details already
+        // scroll independently; reserve a usable top pane on short windows.
+        ExportRow.Height = compact ? new GridLength(Math.Clamp(e.NewSize.Height - 660, 96, 286)) : new GridLength(0);
         Grid.SetColumn(DetailTabs, compact ? 0 : 2);
         Grid.SetColumnSpan(DetailTabs, compact ? 2 : 1);
         Grid.SetRow(DetailTabs, compact ? 1 : 0);

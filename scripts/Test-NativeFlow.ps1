@@ -1,9 +1,9 @@
 ﻿param(
     [string]$Executable,
-    [string]$OutputDirectory
+    [Alias('OutputDirectory')][string]$TestDirectory
 )
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing,System.Windows.Forms
+. "$PSScriptRoot/NativeUiTest.Common.ps1"
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -20,19 +20,18 @@ public static class NativeFlowCapture {
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $root = Split-Path -Parent $scriptDir
 if (-not $Executable) { $Executable = Join-Path $root 'src/NativeApp/bin/x64/Debug/net10.0-windows10.0.19041.0/win-x64/WeChat-History.exe' }
-if (-not $OutputDirectory) { $OutputDirectory = Join-Path $root 'artifacts/native-flow' }
-New-Item -ItemType Directory -Force $OutputDirectory | Out-Null
+# OutputDirectory remains a compatibility alias, but must now be a NEW directory
+# under TEMP. Evidence is retained in its output child; historical files are never reused.
+$session = New-NativeUiSession $Executable $TestDirectory $root
+$OutputDirectory = $session.Output
 $evidenceCopy = Join-Path $OutputDirectory 'ui-export-2026-11-24.md'
-if (Test-Path -LiteralPath $evidenceCopy) { Remove-Item -LiteralPath $evidenceCopy -Force }
 
 $AE = [System.Windows.Automation.AutomationElement]
 $TS = [System.Windows.Automation.TreeScope]
 $CT = [System.Windows.Automation.ControlType]
-$report = [ordered]@{ executable = (Resolve-Path -LiteralPath $Executable).Path; utc = [DateTime]::UtcNow.ToString('o'); stage = 'init' }
+$report = [ordered]@{ executable = (Resolve-Path -LiteralPath $Executable).Path; utc = [DateTime]::UtcNow.ToString('o'); stage = 'init'; command = [ordered]@{ script = $PSCommandPath; executable = $session.SourceExecutable; testDirectory = $session.Directory } }
 $app = $null
 $window = $null
-$workerPids = @()
-$previousClipboard = $null
 
 function Get-ById([System.Windows.Automation.AutomationElement]$parent, [string]$id) {
     $condition = New-Object System.Windows.Automation.PropertyCondition($AE::AutomationIdProperty, $id)
@@ -76,16 +75,7 @@ function Set-ClipboardText([string]$text) {
     }
 }
 function Save-Shot([string]$name) {
-    if ($null -eq $window) { return }
-    $rect = New-Object NativeFlowCapture+RECT
-    if (-not [NativeFlowCapture]::GetWindowRect($app.MainWindowHandle, [ref]$rect)) { throw 'GetWindowRect failed.' }
-    $bitmap = New-Object System.Drawing.Bitmap(($rect.Right-$rect.Left),($rect.Bottom-$rect.Top))
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    $dc = $graphics.GetHdc()
-    try { if (-not [NativeFlowCapture]::PrintWindow($app.MainWindowHandle, $dc, 2)) { throw 'PrintWindow failed.' } }
-    finally { $graphics.ReleaseHdc($dc); $graphics.Dispose() }
-    try { $bitmap.Save((Join-Path $OutputDirectory $name), [System.Drawing.Imaging.ImageFormat]::Png) }
-    finally { $bitmap.Dispose() }
+    if ($null -ne $window) { Save-NativeUiShot $session $name }
 }
 function Select-Date($picker, [string]$day) {
     $picker.SetFocus()
@@ -100,19 +90,17 @@ function Select-Date($picker, [string]$day) {
     Start-Sleep -Milliseconds 700
     return $picker
 }
-function Get-DirectChildren([int]$parentPid) {
-    return @(Get-CimInstance Win32_Process -Filter "ParentProcessId = $parentPid" -ErrorAction SilentlyContinue)
-}
-function Test-Alive([int]$processId) {
-    return $null -ne (Get-Process -Id $processId -ErrorAction SilentlyContinue)
-}
 
 try {
     $report.stage = 'launch'
     $demoPath = Join-Path $root 'demo/conversations.json'
-    $app = Start-Process -FilePath $report.executable -ArgumentList @('--demo', ('"{0}"' -f $demoPath)) -PassThru
+    $app = Start-NativeUiApp $session $demoPath
+    $report.appProcessId = $app.Id
+    $report.appArguments = @('--demo', $demoPath)
     $handle = Wait-Until { $app.Refresh(); if ($app.HasExited) { throw "App exited early: $($app.ExitCode)" }; if ($app.MainWindowHandle -ne [IntPtr]::Zero) { $app.MainWindowHandle } } 30 'native window'
     [NativeFlowCapture]::SetForegroundWindow($handle) | Out-Null
+    Register-NativeUiChildren $session
+    $report.observedDpi = [NativeUiEvidence]::GetDpiForWindow($handle)
     Start-Sleep -Seconds 2
     $window = $AE::FromHandle($app.MainWindowHandle)
 
@@ -182,7 +170,7 @@ try {
     $exportDirectory = Join-Path $env:TEMP 'wechat-memory-e2e'
     New-Item -ItemType Directory -Force $exportDirectory | Out-Null
     $exportPath = Join-Path $exportDirectory 'ui-export-2026-11-24.md'
-    if (Test-Path -LiteralPath $exportPath) { Remove-Item -LiteralPath $exportPath -Force }
+    if (Test-Path -LiteralPath $exportPath) { throw "Refusing to overwrite an existing export: $exportPath" }
     $dialogHandle = [IntPtr]$dialog.Current.NativeWindowHandle
     [NativeFlowCapture]::SetForegroundWindow($dialogHandle) | Out-Null
     Start-Sleep -Milliseconds 400
@@ -191,7 +179,6 @@ try {
     [System.Windows.Forms.SendKeys]::SendWait('%n')
     Start-Sleep -Milliseconds 350
     [System.Windows.Forms.SendKeys]::SendWait('^a')
-    try { $previousClipboard = [System.Windows.Forms.Clipboard]::GetDataObject() } catch { $previousClipboard = $null }
     Set-ClipboardText $exportPath
     Start-Sleep -Milliseconds 150
     [System.Windows.Forms.SendKeys]::SendWait('^v')
@@ -249,39 +236,17 @@ try {
     Remove-Item -LiteralPath $actualPath -Force
     $report.testFileRemoved = -not (Test-Path -LiteralPath $actualPath)
 
-    $report.stage = 'worker-cleanup'
-    $children = Get-DirectChildren $app.Id
-    $workerProcesses = @($children | Where-Object { $_.Name -match 'python|WechatMemory\.Worker' })
-    $workerPids = @($workerProcesses | ForEach-Object { [int]$_.ProcessId })
-    $report.workerProcessIds = $workerPids
-    $report.workerProcessNames = @($workerProcesses | ForEach-Object { $_.Name })
-    if ($workerPids.Count -lt 1) { throw 'No dedicated Python worker child process was observed.' }
-
     $report.stage = 'close'
-    $closed = $app.CloseMainWindow()
-    if (-not $closed) { throw 'CloseMainWindow failed.' }
-    if (-not $app.WaitForExit(15000)) { throw 'App did not exit after window close.' }
-    $report.appExitCode = $app.ExitCode
-    Wait-Until { @($workerPids | Where-Object { Test-Alive $_ }).Count -eq 0 } 10 'worker process reaping'
-    $report.workerReaped = $true
-    $report.stage = 'done'
     $report.ok = $true
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'report.json') -Encoding UTF8
-    $report | ConvertTo-Json -Depth 6
 } catch {
     $report.ok = $false
     $report.error = $_.Exception.Message
     try { Save-Shot '99-failure.png' } catch { }
-    $report | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $OutputDirectory 'report.json') -Encoding UTF8
+    $report.errorLocation = $_.InvocationInfo.PositionMessage
+    $report.errorStack = $_.ScriptStackTrace
     throw
 } finally {
-    if ($null -ne $app) {
-        try { if (-not $app.HasExited) { $app.Kill(); $app.WaitForExit() } } catch { }
-    }
-    foreach ($pidValue in $workerPids) {
-        try { $process = Get-Process -Id $pidValue -ErrorAction SilentlyContinue; if ($process) { $process.Kill() } } catch { }
-    }
-    if ($null -ne $previousClipboard) {
-        try { [System.Windows.Forms.Clipboard]::SetDataObject($previousClipboard, $true) } catch { }
-    }
+    Complete-NativeUiSession $session $report
+    $report | ConvertTo-Json -Depth 12
 }
+if (-not $report.ok) { throw "Native flow acceptance failed; see $(Join-Path $OutputDirectory 'report.json')" }

@@ -84,7 +84,7 @@
     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <Grid ColumnSpacing="10">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-     <TextBlock Text="{x:Bind Vm.SelectedTitle, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SelectedTitle"/>
+     <TextBlock Text="{x:Bind Vm.SelectedTitle, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="NoWrap" MaxLines="1" TextTrimming="CharacterEllipsis" AutomationProperties.AutomationId="SelectedTitle"/>
      <Border Grid.Column="1" Background="{ThemeResource ControlFillColorSecondaryBrush}" CornerRadius="4" Padding="8,2" VerticalAlignment="Center" Visibility="{x:Bind Vm.ShowConversationMessages, Mode=OneWay}">
       <TextBlock Text="{x:Bind Vm.SelectedConversation.CountLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
      </Border>
@@ -169,7 +169,7 @@
         <StackPanel Spacing="5" Margin="6,4">
          <!-- Keep expandable card controls outside the locator button. Expanding
               with the mouse or Enter/Space must never open a context request. -->
-         <Button Click="GlobalHit_Click" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Padding="12,9" AutomationProperties.AutomationId="OpenGlobalHitButton">
+         <Button Click="GlobalHit_Click" HorizontalContentAlignment="Stretch" HorizontalAlignment="Stretch" Padding="12,9" AutomationProperties.AutomationId="OpenGlobalHitButton" AutomationProperties.Name="{x:Bind Snippet}" AutomationProperties.HelpText="查看这条消息的上下文">
           <StackPanel Spacing="5">
            <TextBlock Text="{x:Bind ConversationTitle}" FontWeight="SemiBold" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
            <StackPanel Orientation="Horizontal" Spacing="8">
@@ -212,7 +212,7 @@
     <Grid Grid.Row="3" ColumnSpacing="8">
      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
      <TextBlock Text="{x:Bind Vm.MessageSummary, Mode=OneWay}" AutomationProperties.AutomationId="MessageSummary" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12" Visibility="{x:Bind Vm.ShowConversationMessages, Mode=OneWay}"/>
-     <StackPanel Grid.Column="1" Spacing="6" Visibility="{x:Bind Vm.ShowConversationMessages, Mode=OneWay}">
+     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Visibility="{x:Bind Vm.ShowConversationMessages, Mode=OneWay}">
       <StackPanel Orientation="Horizontal" Spacing="6" Visibility="{x:Bind Vm.ShowCursorMessageNavigation, Mode=OneWay}">
        <Button Content="上一批" AutomationProperties.AutomationId="PreviousMessageBatchButton" Click="MessageBatch_Click" Tag="previous" IsEnabled="{x:Bind Vm.CanLoadPreviousMessageBatch, Mode=OneWay}" ToolTipService.ToolTip="读取前面最多 50 条，超出窗口时释放另一端"/>
        <Button Content="下一批" AutomationProperties.AutomationId="NextMessageBatchButton" Click="MessageBatch_Click" Tag="next" IsEnabled="{x:Bind Vm.CanLoadNextMessageBatch, Mode=OneWay}" ToolTipService.ToolTip="读取后面最多 50 条，超出窗口时释放另一端"/>
