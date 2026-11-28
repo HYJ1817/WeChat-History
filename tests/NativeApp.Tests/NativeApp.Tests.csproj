@@ -31,6 +31,8 @@
   <None Include="fixtures/message_paging_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/message_paging_real_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/message_cards_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
+  <None Include="fixtures/native_pipeline_adversarial_worker.py" CopyToOutputDirectory="PreserveNewest" />
+  <None Include="fixtures/native_pipeline_real_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/partial_prune_result.json" CopyToOutputDirectory="PreserveNewest" />
  </ItemGroup>
 </Project>
