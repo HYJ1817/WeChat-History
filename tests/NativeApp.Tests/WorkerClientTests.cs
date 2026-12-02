@@ -45,27 +45,73 @@ public class WorkerClientTests
     public async Task TimeoutKillsOnlyOwnedProcess()
     {
         await using var client = Start("hang");
-        int pid = client.ProcessId;
+        using var held = HoldWorker(client);
         var e = await Assert.ThrowsAsync<WorkerException>(() => client.RequestAsync("hello", new { }, TimeSpan.FromMilliseconds(250)));
         Assert.Equal("REQUEST_TIMEOUT", e.Code); Assert.False(client.IsAvailable);
-        Assert.False(IsAlive(pid));
+        Assert.True(held.WaitForExit(1000)); Assert.Equal(-1, held.ExitCode);
     }
     [Fact]
     public async Task ClosingDuringPendingTaskDoesNotWaitForItsDeadline()
     {
-        var client = Start("hang"); int pid = client.ProcessId;
+        var client = Start("hang");
+        using var held = HoldWorker(client);
         var request = client.RequestAsync("export_markdown", new { }, TimeSpan.FromSeconds(60));
         var clock = Stopwatch.StartNew();
+        await Task.WhenAll(client.DisposeAsync().AsTask(), client.DisposeAsync().AsTask());
+        var error = await Assert.ThrowsAsync<WorkerException>(() => request);
+        Assert.Equal("WORKER_EXITED", error.Code);
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(6));
+        Assert.True(held.WaitForExit(1000)); Assert.Equal(-1, held.ExitCode);
+    }
+    [Theory] [InlineData("normal")] [InlineData("shutdown-delay")]
+    public async Task ShutdownReapsDedicatedProcessNaturallyAfterAcknowledgement(string mode)
+    {
+        var client = Start(mode);
+        using var held = HoldWorker(client);
+        await client.RequestAsync("hello", new { });
         await client.DisposeAsync();
-        await Assert.ThrowsAsync<WorkerException>(() => request);
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(6)); Assert.False(IsAlive(pid));
+        Assert.True(held.WaitForExit(1000));
+        Assert.Equal(0, held.ExitCode); // Process.Kill would produce -1, including after a valid ACK.
     }
     [Fact]
-    public async Task ShutdownReapsDedicatedProcess()
+    public async Task AlreadyExitedWorkerIsNotKilledOrReportedAsSuccessfulShutdown()
     {
-        var client = Start("normal"); int pid = client.ProcessId;
+        var client = Start("exit");
+        using var held = HoldWorker(client);
+        var error = await Assert.ThrowsAsync<WorkerException>(() => client.RequestAsync("hello", new { }));
+        Assert.Equal("WORKER_EXITED", error.Code);
+        Assert.True(held.WaitForExit(1000));
+        await client.DisposeAsync();
+        Assert.Equal(17, held.ExitCode);
+    }
+    [Theory] [InlineData("shutdown-error", false)] [InlineData("shutdown-hang", true)] [InlineData("shutdown-never-exit", true)]
+    public async Task FailedOrUnfinishedShutdownUsesBoundedFallback(string mode, bool usesGrace)
+    {
+        var client = Start(mode);
+        using var held = HoldWorker(client);
         await client.RequestAsync("hello", new { });
-        await client.DisposeAsync(); Assert.False(IsAlive(pid));
+        var clock = Stopwatch.StartNew();
+        await client.DisposeAsync();
+        Assert.True(held.WaitForExit(1000));
+        Assert.Equal(-1, held.ExitCode); // Explicit fault/timeout, not a normal exit-0 assertion.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(6), clock.Elapsed.ToString());
+        if (usesGrace) Assert.True(clock.Elapsed >= TimeSpan.FromSeconds(1.5), clock.Elapsed.ToString());
+    }
+    [Fact]
+    public async Task ConcurrentDisposalSharesOneShutdownAndRejectsNewRequests()
+    {
+        var client = Start("shutdown-delay");
+        using var held = HoldWorker(client);
+        await client.RequestAsync("hello", new { });
+        Task disposal = client.DisposeAsync().AsTask();
+        var repeats = Enumerable.Range(0, 8).Select(_ => client.DisposeAsync().AsTask()).ToArray();
+        Assert.All(repeats, task => Assert.Same(disposal, task));
+        var error = await Assert.ThrowsAsync<WorkerException>(() => client.RequestAsync("hello", new { }));
+        Assert.Equal("WORKER_EXITED", error.Code);
+        await Task.WhenAll(repeats.Append(disposal));
+        await client.DisposeAsync();
+        Assert.True(held.WaitForExit(1000));
+        Assert.Equal(0, held.ExitCode);
     }
     [Fact]
     public async Task ShutdownRemovesTheWorkerPrivateTempRoot()
@@ -104,6 +150,12 @@ public class WorkerClientTests
     {
         var e = Assert.Throws<WorkerException>(() => WorkerClient.Start(new ProcessStartInfo(Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".exe"))));
         Assert.Equal("WORKER_START_FAILED", e.Code);
+    }
+    private static Process HoldWorker(WorkerClient client)
+    {
+        var process = Process.GetProcessById(client.ProcessId);
+        _ = process.Handle; // Open before disposal; never rediscover an exited/reused PID.
+        return process;
     }
     private static bool IsAlive(int pid)
     {

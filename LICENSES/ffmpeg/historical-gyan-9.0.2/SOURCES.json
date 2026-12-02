@@ -1,0 +1,72 @@
+{
+  "schemaVersion": 1,
+  "component": "FFmpeg bundled by imageio-ffmpeg",
+  "imageioFfmpegVersion": "0.8.1",
+  "binary": {
+    "file": "worker/_internal/imageio_ffmpeg/binaries/ffmpeg-win-x86_64-v9.0.2.exe",
+    "version": "9.0.2-essentials_build-www.gyan.dev",
+    "bytes": 105423872,
+    "sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
+    "licenseReportedByBinary": "GPL-3.0-or-later"
+  },
+  "binaryProvenance": {
+    "imageioLockUrl": "https://raw.githubusercontent.com/imageio/imageio-ffmpeg/v0.8.1/tools/ffmpeg-sources.json",
+    "imageioLockSha256": "ee0f71d9e9779c24538e7ab660d71c5659f0660d6fbd01409facb2c4b4ec8b32",
+    "gyanArchiveUrl": "https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip",
+    "gyanArchiveSha256": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+    "archiveChecksumSource": "https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip.sha256",
+    "archiveChecksumBytes": 64,
+    "archiveChecksumSha256": "71b8c2c11c8cc1d8353bbd5f0b1fefc940e0b7f3db7ce6a8280d184b523f0eea",
+    "archiveChecksumValue": "60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba",
+    "expectedExecutableSha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec"
+  },
+  "licenseFiles": [
+    {
+      "file": "COPYING.GPLv3.txt",
+      "sourcePath": "artifacts/publish-v0.2.0-final/微信记忆App/LICENSES/ffmpeg/COPYING.GPLv3.txt",
+      "bytes": 35147,
+      "sha256": "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+    },
+    {
+      "file": "BINARY-LICENSE.txt",
+      "sourcePath": "artifacts/publish-v0.2.0-final/微信记忆App/LICENSES/ffmpeg/BINARY-LICENSE.txt",
+      "bytes": 2096,
+      "sha256": "fa6404b0ec69a95bdd56a10b58a987b89d6e58cf50376f9b38e7f2e8ea58d850"
+    },
+    {
+      "file": "SOURCE.txt",
+      "sourcePath": "artifacts/publish-v0.2.0-final/微信记忆App/LICENSES/ffmpeg/SOURCE.txt",
+      "bytes": 408,
+      "sha256": "dcb4acf626b61d81d83a857deaf74e5c3958540b537d5f22de75c09187ec1657"
+    }
+  ],
+  "sourceMaterials": {
+    "ffmpegCommit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5",
+    "exactCommitCorrespondenceToGyan902Confirmed": false,
+    "commitEvidenceLimit": "The current Gyan builds page links this FFmpeg core commit, but the inspected page does not establish that it is the source commit used for the older 9.0.2 essentials binary. This archive is research evidence, not verified corresponding source for that binary.",
+    "commitEvidenceUrl": "https://github.com/FFmpeg/FFmpeg/commit/74e4393595",
+    "sourceArchiveUrl": "https://github.com/FFmpeg/FFmpeg/archive/74e4393595cf2b5857f0da925c4e0dd74ea306e5.zip",
+    "sourceArchivePath": "artifacts/license-closure-20261130-01/ffmpeg-upstream-source-archive/ffmpeg-74e4393595cf2b5857f0da925c4e0dd74ea306e5.zip",
+    "sourceArchiveBytes": 24698907,
+    "sourceArchiveSha256": "1807439a700359ba3244b4e44e5016c346bfae55a714f0e6ba065b1b98690b7a",
+    "sourceArchiveInspectedWithoutExtractionOrExecution": true,
+    "sourceArchiveContentsObserved": ["COPYING.GPLv3", "configure", "libavcodec/libx264.c", "libavcodec/libx265.c"],
+    "imageioDownloadScriptEvidencePath": "artifacts/license-closure-20261130-01/ffmpeg-source-research/imageio-v0.8.1-download_ffmpeg.py",
+    "imageioDownloadScriptSha256": "1ba7c44baeca9ad1dae243fac7e0e86b4e289f508ad3dc4ff5d449ac74a12e04"
+  },
+  "distribution": {
+    "frozenCandidatePath": "artifacts/ai-continuation-publish-20261129-04/微信记忆App",
+    "binaryPresentInFrozenCandidate": true,
+    "licenseFilesPresentInFrozenCandidate": false,
+    "v020ZipHadLicenseFiles": true,
+    "v030ZipHadLicenseFiles": false,
+    "futurePublishCopiesRootLicensesRecursively": true
+  },
+  "correspondingSource": {
+    "completeForThisGyanBinary": false,
+    "releaseBlocker": true,
+    "legalConfirmation": false,
+    "reason": "The downloaded FFmpeg core source has not been proven to correspond to the Gyan 9.0.2 binary and is not complete corresponding source for this third-party build. Exact Gyan build scripts/toolchain details and the precise source closure for enabled external libraries have not been obtained or verified; the old SOURCE.txt only links to sources.",
+    "minimumNextStep": "Obtain and preserve the complete Gyan 9.0.2 essentials build recipe/toolchain notes and exact source archives for FFmpeg plus all enabled external dependencies (including GPL-enabled x264/x265), verify correspondence to the published binary, and distribute the applicable source materials; otherwise do not ship this FFmpeg binary."
+  }
+}

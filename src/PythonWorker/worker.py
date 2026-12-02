@@ -57,9 +57,13 @@ from wechat_memory.global_search import (  # noqa: E402
     KEYWORD_SESSION_PREFIX, MAX_QUERY_BYTES, SOFT_DEADLINE_SECONDS,
     KeywordPageCache, KeywordSearchCriteria, SearchCache, SearchDocument, SearchError,
     bounded_context, content_fingerprint, datetime_microseconds, scan_documents,
-    scan_keyword_documents, search_page,
+    scan_keyword_documents, search_page, verify_document_identity,
 )
-from wechat_memory.memory_paging import ImmutableMessagePageProvider  # noqa: E402
+from wechat_memory.ai_scopes import (  # noqa: E402
+    AiReadBatch, AiReadPlan, AiScopeError, AiScopeManager, RowIdentity, RowReference,
+    envelope_size, estimate_document_bytes,
+)
+from wechat_memory.memory_paging import ImmutableMessagePageProvider, _lower_bound  # noqa: E402
 from wechat_memory.offline_import import (  # noqa: E402
     ImportedJson,
     JsonMessage,
@@ -136,6 +140,7 @@ class Context:
         self.source_session_id = secrets.token_urlsafe(24)
         self.demo_search_snapshot: tuple[DemoConversation, ...] | None = None
         self.demo_page_provider: ImmutableMessagePageProvider[DemoMessage] | None = None
+        self.ai_scopes = AiScopeManager()
         self.search_cache = SearchCache()
         self.keyword_page_cache = KeywordPageCache()
         self.keyword_page_states: dict[str, _KeywordPageState] = {}
@@ -322,6 +327,7 @@ def _activate_source(context: Context, source: str, *, force: bool = False) -> s
             context.demo_page_provider.close()
             context.demo_page_provider = None
         context.search_cache.clear()
+        context.ai_scopes.clear()
         _clear_keyword_pages(context)
         context.source_session_id = secrets.token_urlsafe(24)
         context.active_source = source
@@ -455,6 +461,7 @@ def _real_messages(
     offset: int = 0,
     limit: int = DEFAULT_PAGE_SIZE,
     order: str = "asc",
+    *, row_refs: bool = False,
 ):
     conversation, source = _real_conversation(context, conversation_id)
     lower, upper = inclusive_bounds(start, end)
@@ -466,6 +473,7 @@ def _real_messages(
         offset=offset,
         limit=limit,
         order=order,
+        **({"row_refs": True} if row_refs else {}),
     )
     return conversation, page
 
@@ -520,6 +528,19 @@ def _keyword_pagination_supported(source: str) -> bool:
     return False
 
 
+def _ai_scope_supported(source: str) -> bool:
+    if source in {"demo", "offline"}:
+        return True
+    if source == "wechat4":
+        try:
+            from wechat_memory.wechat4_source import LiveAiSource
+            return all(callable(getattr(LiveAiSource, name, None)) for name in (
+                "prepare", "validate", "read_batch", "read_identity", "context"))
+        except ImportError:
+            return False
+    return False
+
+
 def _source_capabilities() -> dict[str, list[str]]:
     result = {}
     for source in ("demo", "wechat4", "offline"):
@@ -528,6 +549,8 @@ def _source_capabilities() -> dict[str, list[str]]:
             capabilities.append("message_cursor_pagination")
         if _keyword_pagination_supported(source):
             capabilities.append("message_keyword_pagination")
+        if _ai_scope_supported(source):
+            capabilities.extend(("ai_scope_v1", "message_row_refs_v1"))
         result[source] = capabilities
     return result
 
@@ -540,7 +563,7 @@ def handle_hello(payload: dict[str, Any], context: Context) -> dict[str, Any]:
         "image_recovery", "voice_transcribe", "tasks", "scenes", "delivery",
         "progress_events", "global_message_search", "message_context",
     ]
-    for capability in ("message_cursor_pagination", "message_keyword_pagination"):
+    for capability in ("message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"):
         if any(capability in items for items in source_capabilities.values()):
             capabilities.append(capability)
     return {
@@ -713,7 +736,11 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
     if order not in ("asc", "desc"):
         raise WorkerError("INVALID_ARGUMENT", "order 必须是 asc 或 desc。")
     if source_name == "demo":
+        _activate_source(context, "demo")
         conversations = load_demo(context.demo_path)
+        snapshot = _memory_search_conversations(context, "demo")
+        if tuple(conversations) == snapshot:
+            conversations = snapshot
         conversation = _find_demo_conversation(conversations, payload)
         selected = _filter_query(filter_messages(conversation, start, end), query)
         if order == "desc":
@@ -721,11 +748,12 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
         page = selected[offset:offset + limit]
         next_offset = offset + len(page)
         return {
-            "items": [_demo_message_json(item) for item in page],
+            "items": _memory_preview_json(context, "demo", conversation, page),
             "total": len(selected),
             "nextOffset": next_offset if next_offset < len(selected) else None,
         }
     if source_name == "offline":
+        _activate_source(context, "offline")
         conversation = _find_demo_conversation(_offline_conversations(context), payload)
         selected = _filter_query(filter_messages(conversation, start, end), query)
         if order == "desc":
@@ -733,22 +761,21 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
         page = selected[offset:offset + limit]
         next_offset = offset + len(page)
         return {
-            "items": [_offline_message_json(item) for item in page],
+            "items": _memory_preview_json(context, "offline", conversation, page),
             "total": len(selected),
             "nextOffset": next_offset if next_offset < len(selected) else None,
         }
     conversation, page = _real_messages(
-        context, payload.get("conversationId", ""), start, end, query, offset, limit, order
+        context, payload.get("conversationId", ""), start, end, query, offset, limit, order, row_refs=True
     )
     projections = getattr(page, "projections", ())
-    return {
-        "items": [
-            _real_message_json(item, projections[index] if index < len(projections) else None)
-            for index, item in enumerate(page.items)
-        ],
-        "total": page.total,
-        "nextOffset": page.next_offset,
-    }
+    _activate_source(context, "wechat4")
+    items = [_real_message_json(item, projections[index] if index < len(projections) else None)
+             for index, item in enumerate(page.items)]
+    for item, reference in zip(items, getattr(page, "row_references", ())):
+        if reference is not None:
+            item["rowToken"] = context.ai_scopes.register_row("wechat4", context.source_session_id, reference)
+    return {"items": items, "total": page.total, "nextOffset": page.next_offset}
 
 
 # --------------------------------------------------------------------------- #
@@ -825,6 +852,8 @@ def _cursor_page_result(
     expected_session_id: str | None = None,
     *,
     first_page: bool = False,
+    context: Context | None = None,
+    source_name: str | None = None,
 ) -> dict[str, Any]:
     items = getattr(page, "items", None)
     total = getattr(page, "total", None)
@@ -889,6 +918,23 @@ def _cursor_page_result(
             serialized = None
         if not valid or serialized is None:
             raise WorkerError("PAGE_RESPONSE_INVALID", "消息分页服务返回了无效的消息结构。")
+        if context is not None and source_name is not None:
+            reference = getattr(item, "row_reference", None)
+            if source_name in {"demo", "offline"}:
+                keys = getattr(page, "row_keys", ())
+                if len(keys) == len(items):
+                    conversations = _memory_search_conversations(context, source_name)
+                    # Row keys are exact snapshot indices, never a public-ID lookup.
+                    found = [(conversation, keys[len(serialized_items)]) for conversation in conversations
+                             if 0 <= keys[len(serialized_items)] < len(conversation.messages)
+                             and conversation.messages[keys[len(serialized_items)]] is candidate]
+                    if len(found) == 1:
+                        conversation, index = found[0]
+                        reference = RowReference(RowIdentity.from_document(_memory_search_document(
+                            conversation, candidate, index)), _memory_keyword_generations(context, source_name))
+            if reference is not None:
+                serialized["rowToken"] = context.ai_scopes.register_row(source_name,
+                    context.source_session_id, reference)
         serialized_items.append(serialized)
 
     result = {
@@ -945,7 +991,7 @@ def handle_get_messages_page(payload: dict[str, Any], context: Context) -> dict[
             cursor,
             limit=limit,
         )
-        return _cursor_page_result(page, limit, page_session_id)
+        return _cursor_page_result(page, limit, page_session_id, context=context, source_name=_source_name)
 
     conversation_id = payload.get("conversationId")
     if not isinstance(conversation_id, str) or not conversation_id.strip() or len(conversation_id) > 1024:
@@ -965,7 +1011,7 @@ def handle_get_messages_page(payload: dict[str, Any], context: Context) -> dict[
         order=order,
         limit=limit,
     )
-    return _cursor_page_result(page, limit, first_page=True)
+    return _cursor_page_result(page, limit, first_page=True, context=context, source_name=_source_name)
 
 
 def _require_keyword_source(payload: dict[str, Any], context: Context) -> str:
@@ -1095,9 +1141,21 @@ def _continue_keyword_page(context: Context, source: str, page_session_id: str,
         else:
             generations = _memory_keyword_generations(context, source)
         criteria = replace(state.criteria, media_selection=_keyword_media_selection(context, source))
-        return context.keyword_page_cache.cursor_page(
-            page_session_id, source, context.source_session_id, generations, criteria, cursor=cursor, limit=limit,
+        entries = []
+        result = context.keyword_page_cache.cursor_page(
+            page_session_id, source, context.source_session_id, generations, criteria,
+            cursor=cursor, limit=limit, row_entries=entries,
         )
+        if source == "wechat4":
+            references = [RowReference(entry.row_identity, generations)
+                          if entry.row_identity is not None else None for entry in entries]
+        else:
+            references = [RowReference(RowIdentity(entry.conversation["id"], entry.locator,
+                entry.fingerprint, entry.sort_key), generations) for entry in entries]
+        for item, reference in zip(result["items"], references):
+            if reference is not None:
+                item["rowToken"] = context.ai_scopes.register_row(source, context.source_session_id, reference)
+        return result
     except Exception:
         # A changed/unreadable source or changed criteria must not leave a
         # usable old session behind; the next attempt is explicitly expired.
@@ -1263,24 +1321,203 @@ def handle_get_message_context(payload: dict[str, Any], context: Context) -> dic
         raise WorkerError("CONTEXT_TARGET_UNKNOWN", "命中不属于当前搜索结果，请重新搜索。")
     if source == "wechat4":
         return _require_wechat(context).get_search_context(hit, session.generations, before, after)
-    locator = hit.locator
+    return _memory_verified_context(context, source, hit, before, after)
+
+
+class _MemoryAiSource:
+    def __init__(self, context: Context, source: str) -> None:
+        self.ctx, self.source = context, source
+
+    def prepare(self, conversation_id, lower, upper, *, selection=False):
+        conversations = _memory_search_conversations(self.ctx, self.source)
+        conversation = _find_demo_conversation(conversations, {"conversationId": conversation_id})
+        first = 0 if lower is None else _lower_bound(conversation.messages, lower * 1_000_000)
+        last = len(conversation.messages) if upper is None else _lower_bound(conversation.messages, upper * 1_000_000)
+        return AiReadPlan({"id": conversation.id, "title": conversation.title, "kind": conversation.kind},
+                          _memory_keyword_generations(self.ctx, self.source),
+                          (conversation_id, first, last), last - first)
+
+    @staticmethod
+    def version_key(version):
+        return version
+
+    def validate(self, plan):
+        if plan.version != _memory_keyword_generations(self.ctx, self.source):
+            raise AiScopeError("AI_SCOPE_STALE", "AI 本地范围的数据版本已变化，请重新准备。")
+
+    def _conversation(self, plan):
+        return _find_demo_conversation(_memory_search_conversations(self.ctx, self.source),
+                                       {"conversationId": plan.state[0]})
+
+    def read_batch(self, plan, boundary, limit, *, check_budget):
+        conversation = self._conversation(plan)
+        start = plan.state[1] if boundary is None else boundary
+        end = min(plan.state[2], start + limit)
+        documents, batch_bytes = [], 0
+        for index in range(start, end):
+            document = _memory_search_document(conversation, conversation.messages[index], index)
+            batch_bytes += estimate_document_bytes(document)
+            check_budget(batch_bytes)
+            documents.append(document)
+        return AiReadBatch(tuple(documents), end, end == plan.state[2])
+
+    def read_identity(self, plan, identity):
+        conversation = self._conversation(plan)
+        locator = identity.locator
+        if (not isinstance(locator, _MemoryLocator) or locator.conversation_id != conversation.id
+                or not 0 <= locator.index < len(conversation.messages)):
+            raise AiScopeError("AI_SCOPE_STALE", "AI 引用的原消息位置已失效。")
+        return verify_document_identity(identity, _memory_search_document(
+            conversation, conversation.messages[locator.index], locator.index))
+
+    def context(self, plan, identity, before, after):
+        return _memory_verified_context(self.ctx, self.source, identity, before, after)
+
+
+def _memory_preview_json(context, source, conversation, selected):
+    # Bind by actual snapshot index/object identity, never by message.id or equality.
+    indices = {id(item): index for index, item in enumerate(conversation.messages)}
+    result = []
+    for item in selected:
+        serialized = _offline_message_json(item) if source == "offline" else _demo_message_json(item)
+        document = _memory_search_document(conversation, item, indices[id(item)])
+        version = _memory_keyword_generations(context, source)
+        if not any(candidate is conversation for candidate in _memory_search_conversations(context, source)):
+            # Legacy demo explicitly re-reads its file; don't rebind changed rows
+            # onto the already-frozen cursor/search snapshot in this source epoch.
+            version = {**version, "snapshot": id(conversation)}
+        serialized["rowToken"] = context.ai_scopes.register_row(source, context.source_session_id,
+            RowReference(RowIdentity.from_document(document), version))
+        result.append(serialized)
+    return result
+
+
+def _memory_verified_context(context, source, identity, before, after):
+    locator = identity.locator
     if not isinstance(locator, _MemoryLocator):
-        raise WorkerError("CONTEXT_TARGET_CHANGED", "搜索定位已失效，请重新搜索。")
+        raise WorkerError("CONTEXT_TARGET_CHANGED", "消息定位已失效，请重新读取。")
     conversation = next((item for item in _memory_search_conversations(context, source)
                          if item.id == locator.conversation_id), None)
     if conversation is None or not 0 <= locator.index < len(conversation.messages):
-        raise WorkerError("CONTEXT_TARGET_CHANGED", "原会话或消息已不可读取，请重新搜索。")
-    target = _memory_search_document(conversation, conversation.messages[locator.index], locator.index)
-    if target.fingerprint != hit.fingerprint or target.sort_key != hit.sort_key:
-        raise WorkerError("CONTEXT_TARGET_CHANGED", "原消息内容或身份已变化，请重新搜索。")
-    start = max(0, locator.index - before)
-    end = min(len(conversation.messages), locator.index + after + 1)
+        raise WorkerError("CONTEXT_TARGET_CHANGED", "原会话或消息已不可读取，请重新读取。")
+    target = verify_document_identity(identity, _memory_search_document(
+        conversation, conversation.messages[locator.index], locator.index))
+    start, end = max(0, locator.index - before), min(len(conversation.messages), locator.index + after + 1)
     leading = [_memory_search_document(conversation, conversation.messages[index], index).message
                for index in range(start, locator.index)]
     trailing = [_memory_search_document(conversation, conversation.messages[index], index).message
                 for index in range(locator.index + 1, end)]
     return bounded_context(target.conversation, leading, target.message, trailing,
                            start > 0, end < len(conversation.messages))
+
+
+def _ai_source(source, context):
+    if source == "wechat4":
+        from wechat_memory.wechat4_source import LiveAiSource
+        return LiveAiSource(_require_wechat(context))
+    return _MemoryAiSource(context, source)
+
+
+def _ai_request_source(payload, context, allowed):
+    if set(payload) - allowed or "source" not in payload:
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "AI 请求包含不支持的字段或缺少来源。")
+    source = _require_search_source(payload, context)
+    if not _ai_scope_supported(source):
+        raise WorkerError("CAPABILITY_UNAVAILABLE", "当前数据源不支持可验证的 AI 范围。")
+    return source
+
+
+def _ai_id(payload, key):
+    value = payload.get(key)
+    if not isinstance(value, str) or not value or len(value) > 1024 or not value.isascii():
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "AI 范围标识无效。")
+    return value
+
+
+def _ai_safe_call(callback):
+    try:
+        return callback()
+    except (AiScopeError, WorkerError):
+        raise
+    except Exception as error:
+        code = getattr(error, "code", "")
+        if code in {"CONTEXT_TARGET_CHANGED", "SEARCH_SOURCE_CHANGED", "PAGE_SOURCE_CHANGED"}:
+            raise WorkerError("AI_SCOPE_STALE", "AI 引用的原消息或来源版本已变化，请重新准备。") from None
+        if code in {"SEARCH_BUDGET_EXCEEDED", "PAGE_BUDGET_EXCEEDED", "RESULT_LIMIT_EXCEEDED", "RESPONSE_LIMIT_EXCEEDED"}:
+            raise WorkerError("AI_BUDGET_EXCEEDED", "AI 本地读取超过预算，请缩小范围。") from None
+        raise WorkerError("AI_SCOPE_READ_FAILED", "AI 本地范围无法完整读取，请刷新或缩小范围后重试。") from None
+
+
+def handle_prepare_ai_scope(payload, context):
+    common = {"source", "sourceSessionId"}
+    continuation = "prepareId" in payload or "continuationToken" in payload
+    allowed = common | ({"prepareId", "continuationToken"} if continuation else {
+        "conversationId", "mode", "startDate", "endDate", "rowTokens", "includeTranscripts"})
+    source = _ai_request_source(payload, context, allowed)
+    if continuation:
+        prepare_id, token = _ai_id(payload, "prepareId"), _ai_id(payload, "continuationToken")
+        return _ai_safe_call(lambda: context.ai_scopes.continue_prepare(
+            source, context.source_session_id, prepare_id, token, request_id=context.request_id))
+    mode = payload.get("mode")
+    if not isinstance(mode, str) or mode not in {"conversation", "selection"}:
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "AI 范围模式无效。")
+    conversation_id = payload.get("conversationId")
+    if not isinstance(conversation_id, str) or not conversation_id.strip() or len(conversation_id) > 1024:
+        raise WorkerError("INVALID_ARGUMENT", "conversationId 必须是有效的会话标识。")
+    if not isinstance(payload.get("includeTranscripts"), bool):
+        raise WorkerError("INVALID_ARGUMENT", "includeTranscripts 必须明确指定为布尔值。")
+    tokens = payload.get("rowTokens")
+    if mode == "conversation" and "rowTokens" in payload:
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "会话范围不能携带选择引用。")
+    if mode == "selection" and (payload.get("startDate") is not None or payload.get("endDate") is not None
+            or not isinstance(tokens, list) or not tokens
+            or any(not isinstance(token, str) or not token or len(token) > 128 for token in tokens)):
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "选择范围须使用非空消息引用且不能携带日期。")
+    start, end = _date_arg(payload, "startDate"), _date_arg(payload, "endDate")
+    lower, upper = inclusive_bounds(start, end)
+    return _ai_safe_call(lambda: context.ai_scopes.start(
+        _ai_source(source, context), source, context.source_session_id, conversation_id, mode,
+        start.isoformat() if start else None, end.isoformat() if end else None,
+        int(lower.timestamp()) if lower else None, int(upper.timestamp()) if upper else None,
+        tokens, payload["includeTranscripts"], request_id=context.request_id))
+
+
+def handle_get_ai_scope_page(payload, context):
+    source = _ai_request_source(payload, context, {
+        "source", "sourceSessionId", "scopeId", "cursor", "limit", "refIds"})
+    scope_id = _ai_id(payload, "scopeId")
+    cursor = None if payload.get("cursor") is None else _ai_id(payload, "cursor")
+    refs = payload.get("refIds")
+    if "refIds" in payload and (not isinstance(refs, list) or any(
+            not isinstance(ref, str) or len(ref) > 128 for ref in refs)):
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "AI 证据引用格式无效。")
+    if "refIds" not in payload and "cursor" not in payload:
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "AI 全范围分页须明确指定 cursor。")
+    limit = _int_arg(payload, "limit", 100, 1, 100)
+    return _ai_safe_call(lambda: context.ai_scopes.page(source, context.source_session_id,
+        scope_id, cursor, limit, refs, request_id=context.request_id))
+
+
+def handle_get_ai_message_context(payload, context):
+    source = _ai_request_source(payload, context, {
+        "source", "sourceSessionId", "scopeId", "refId", "before", "after"})
+    scope_id, ref_id = _ai_id(payload, "scopeId"), _ai_id(payload, "refId")
+    before, after = _int_arg(payload, "before", 20, 0, 20), _int_arg(payload, "after", 20, 0, 20)
+    return _ai_safe_call(lambda: context.ai_scopes.context(source, context.source_session_id,
+        scope_id, ref_id, before, after, request_id=context.request_id))
+
+
+def handle_release_ai_scope(payload, context):
+    if set(payload) - {"source", "sourceSessionId", "scopeId", "prepareId"} or (
+            ("scopeId" in payload) == ("prepareId" in payload)):
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "释放请求须且只能指定一个 AI 范围标识。")
+    source = _source_kind(payload)
+    if "source" not in payload:
+        raise WorkerError("AI_SCOPE_PROTOCOL_ERROR", "释放请求须明确指定来源。")
+    sid = _ai_id(payload, "sourceSessionId")
+    preparing = "prepareId" in payload
+    return context.ai_scopes.release(source, sid, _ai_id(payload, "prepareId" if preparing else "scopeId"),
+                                     preparing=preparing)
 
 
 def _output_path(payload: dict[str, Any], suffix: str) -> Path:
@@ -2032,6 +2269,10 @@ HANDLERS = {
     "get_messages_page": handle_get_messages_page,
     "search_messages": handle_search_messages,
     "get_message_context": handle_get_message_context,
+    "prepare_ai_scope": handle_prepare_ai_scope,
+    "get_ai_scope_page": handle_get_ai_scope_page,
+    "get_ai_message_context": handle_get_ai_message_context,
+    "release_ai_scope": handle_release_ai_scope,
     "export_markdown": handle_export_markdown,
     "export_json": handle_export_json,
     "export_pdf": handle_export_pdf,
@@ -2059,6 +2300,9 @@ HANDLERS = {
 # --------------------------------------------------------------------------- #
 # JSON Lines loop
 # --------------------------------------------------------------------------- #
+
+_AI_COMMANDS = frozenset({"prepare_ai_scope", "get_ai_scope_page", "get_ai_message_context", "release_ai_scope"})
+
 
 def _write(stream: BinaryIO, payload: dict[str, Any]) -> None:
     stream.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n")
@@ -2127,7 +2371,7 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                 command = payload.get("command")
                 if not isinstance(command, str) or command not in HANDLERS:
                     raise WorkerError("UNKNOWN_COMMAND", "不支持的命令。")
-                if command in {"search_messages", "get_message_context", "get_messages_page"} and len(request_id.encode("utf-8")) > 256:
+                if command in {"search_messages", "get_message_context", "get_messages_page", "prepare_ai_scope", "get_ai_scope_page", "get_ai_message_context", "release_ai_scope"} and len(request_id.encode("utf-8")) > 256:
                     raise WorkerError("INVALID_ARGUMENT", "请求标识超过长度上限。")
                 body = payload.get("payload", {})
                 if not isinstance(body, dict):
@@ -2137,7 +2381,12 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                     stream_out, _progress(request_id or "", current, total, label)
                 )
                 try:
-                    result = HANDLERS[command](body, context)
+                    result = (_ai_safe_call(lambda: HANDLERS[command](body, context))
+                              if command in _AI_COMMANDS else HANDLERS[command](body, context))
+                    # Last-line defense measures the ACTUAL success envelope,
+                    # escaped request ID and terminating newline, never just result.
+                    if command in _AI_COMMANDS and envelope_size(result, request_id) > context.ai_scopes.limits.response_bytes:
+                        raise WorkerError("AI_BUDGET_EXCEEDED", "AI 响应超过本地协议预算，请缩小范围。")
                 finally:
                     context.progress = None
                 _write(stream_out, _success(request_id, result))
@@ -2158,6 +2407,7 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                     _write(stream_out, _failure(request_id, "INTERNAL_ERROR", "工作进程内部错误。"))
     finally:
         context.search_cache.clear()
+        context.ai_scopes.clear()
         _clear_keyword_pages(context)
         context.demo_search_snapshot = None
         if context.demo_page_provider is not None:

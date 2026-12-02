@@ -159,7 +159,7 @@ class KeywordPagingProtocolTests(unittest.TestCase):
         hello = pipe.call("hello")
         self.assertIn("message_keyword_pagination", hello["capabilities"])
         self.assertEqual(hello["sourceCapabilities"]["wechat4"],
-                         ["message_cursor_pagination", "message_keyword_pagination"])
+                         ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
         sid, first = self.first_live(pipe)
         self.assertEqual((first["total"], first["candidateCount"]), (60, 61))
         self.assertEqual(first["mode"], "keyword")
@@ -242,7 +242,7 @@ class KeywordPagingProtocolTests(unittest.TestCase):
         pipe = self.worker()
         hello = pipe.call("hello")
         self.assertEqual(hello["sourceCapabilities"]["demo"],
-                         ["message_cursor_pagination", "message_keyword_pagination"])
+                         ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
         conversations = pipe.call("list_conversations", {"source": "demo"})
         demo_sid = conversations["sourceSessionId"]
         conversation_id = conversations["items"][0]["id"]

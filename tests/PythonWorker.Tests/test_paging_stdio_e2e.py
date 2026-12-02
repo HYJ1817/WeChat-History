@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 FIXTURE = Path(__file__).with_name("paging_stdio_fixture.py")
 MAX_LINE_BYTES = 1024 * 1024
+MAX_DIAGNOSTIC_BYTES = 8192
 FORBIDDEN_COUNTS = (
     "decode", "parser", "media", "transcript", "sql", "account", "network", "process", "outside_file",
 )
@@ -36,6 +37,7 @@ class StdioWorker:
         self.line_sizes = []
         self.output = queue.Queue()
         self.diagnostics = []
+        self.diagnostic_bytes = 0
         environment = os.environ.copy()
         for variable in ("LOCALAPPDATA", "APPDATA", "USERPROFILE", "HOME", "TEMP", "TMP"):
             directory = root / variable.lower()
@@ -64,11 +66,8 @@ class StdioWorker:
         try:
             for reader in self.readers:
                 reader.start()
-        except BaseException:
-            self.process.kill()
-            self.process.wait(timeout=5)
-            for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
-                stream.close()
+        except BaseException as error:
+            error.add_note(self._failure_details(self._reap()))
             raise
 
     def _read_stdout(self):
@@ -79,24 +78,84 @@ class StdioWorker:
             self.output.put(None)
 
     def _read_stderr(self):
-        self.diagnostics.append(self.process.stderr.read())
+        while chunk := self.process.stderr.read(4096):
+            self.diagnostic_bytes += len(chunk)
+            retained = b"".join(self.diagnostics) + chunk
+            half = MAX_DIAGNOSTIC_BYTES // 2
+            self.diagnostics[:] = ([retained[:half], retained[-half:]]
+                                   if len(retained) > MAX_DIAGNOSTIC_BYTES else [retained])
+
+    def _reap(self):
+        """Return cleanup failures so they never replace a communication failure."""
+        if self.closed:
+            return []
+        errors = []
+
+        def attempt(label, operation):
+            try:
+                operation()
+            except Exception as error:
+                errors.append(f"{label}: {type(error).__name__}: {error}")
+
+        def kill_running():
+            if self.process.poll() is None:
+                self.process.kill()
+
+        attempt("kill if running", kill_running)
+        attempt("wait", lambda: self.process.wait(timeout=5))
+        for reader in self.readers:
+            attempt("join pipe reader", lambda: reader.join(timeout=5))
+        if any(reader.is_alive() for reader in self.readers):
+            errors.append("worker pipe reader was not reclaimed")
+        for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
+            attempt("close pipe", stream.close)
+        self.closed = True
+        return errors
+
+    def _failure_details(self, cleanup_errors=()):
+        stderr = b"".join(self.diagnostics)
+        if self.diagnostic_bytes > MAX_DIAGNOSTIC_BYTES:
+            half = MAX_DIAGNOSTIC_BYTES // 2
+            marker = f"\n... {self.diagnostic_bytes - MAX_DIAGNOSTIC_BYTES} stderr bytes omitted ...\n"
+            text = stderr[:half].decode("utf-8", "replace") + marker + stderr[half:].decode("utf-8", "replace")
+        else:
+            text = stderr.decode("utf-8", "replace")
+        details = f"pid={self.process.pid}, exit={self.process.returncode}; stderr:\n{text or '<empty>'}"
+        if cleanup_errors:
+            details += "\ncleanup failures: " + "; ".join(cleanup_errors)
+        return details
+
+    def _failure(self, message):
+        cleanup_errors = self._reap()  # Wait/join before formatting stderr, including pre-hello exits.
+        return AssertionError(message + "\n" + self._failure_details(cleanup_errors))
 
     def call(self, command, payload=None, *, ok=True, timeout=15):
+        try:
+            return self._call(command, payload, ok=ok, timeout=timeout)
+        except BaseException as error:
+            if not self.closed:
+                error.add_note(self._failure_details(self._reap()))
+            raise
+
+    def _call(self, command, payload=None, *, ok=True, timeout=15):
         self.counter += 1
         request_id = f"分页-{self.counter}"
         frame = {"protocolVersion": 1, "requestId": request_id, "type": "request",
                  "command": command, "payload": {} if payload is None else payload}
-        self.process.stdin.write((json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8"))
-        self.process.stdin.flush()
+        try:
+            self.process.stdin.write((json.dumps(frame, ensure_ascii=False) + "\n").encode("utf-8"))
+            self.process.stdin.flush()
+        except OSError as error:
+            raise self._failure(f"worker pipe failed while sending {command}: {error}") from error
         self.last_progress = []
         deadline = time.monotonic() + timeout
         while True:
             try:
                 line = self.output.get(timeout=max(0, deadline - time.monotonic()))
             except queue.Empty:
-                raise AssertionError(f"worker did not answer {command} within {timeout}s") from None
+                raise self._failure(f"worker did not answer {command} within {timeout}s") from None
             if line is None:
-                raise AssertionError(f"worker exited without answering {command}")
+                raise self._failure(f"worker exited without answering {command}")
             if not line.endswith(b"\n") or len(line) > MAX_LINE_BYTES:
                 raise AssertionError("worker emitted an incomplete or oversized JSONL line")
             self.line_sizes.append(len(line))
@@ -126,27 +185,24 @@ class StdioWorker:
         try:
             if self.process.poll() is None:
                 if self.call("shutdown", timeout=2) != {"shutdown": True}:
-                    raise AssertionError("invalid shutdown acknowledgement")
+                    raise self._failure("invalid shutdown acknowledgement")
                 self.process.stdin.close()
                 self.process.wait(timeout=5)
             if self.process.returncode != 0:
-                raise AssertionError(f"worker exit code was {self.process.returncode}")
+                raise self._failure(f"worker exit code was {self.process.returncode}")
             if self.output.get(timeout=2) is not None:
-                raise AssertionError("worker emitted extra output after its final response")
+                raise self._failure("worker emitted extra output after its final response")
         finally:
-            if self.process.poll() is None:
-                self.process.kill()
-            self.process.wait(timeout=5)
-            for reader in self.readers:
-                reader.join(timeout=5)
-            for stream in (self.process.stdin, self.process.stdout, self.process.stderr):
-                stream.close()
-            self.closed = True
-        if any(reader.is_alive() for reader in self.readers):
-            raise AssertionError("worker pipe reader was not reclaimed")
-        if b"".join(self.diagnostics):
-            raise AssertionError("worker wrote unexpected diagnostics: "
-                                 + b"".join(self.diagnostics).decode("utf-8", "replace"))
+            primary = sys.exception()
+            cleanup_errors = self._reap()
+            if cleanup_errors:
+                details = self._failure_details(cleanup_errors)
+                if primary is not None:
+                    primary.add_note(details)
+                else:
+                    raise AssertionError(details)
+        if self.diagnostic_bytes:
+            raise self._failure("worker wrote unexpected diagnostics")
 
 
 class PagingStdioEndToEndTests(unittest.TestCase):
@@ -243,7 +299,7 @@ class PagingStdioEndToEndTests(unittest.TestCase):
                            "global_message_search", "message_context"):
             self.assertIn(capability, hello["capabilities"])
         self.assertEqual(hello["sourceCapabilities"], {
-            source: ["message_cursor_pagination", "message_keyword_pagination"]
+            source: ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"]
             for source in ("demo", "offline", "wechat4")
         })
         audit = pipe.audit()
@@ -478,7 +534,15 @@ class PagingStdioEndToEndTests(unittest.TestCase):
                          (0, 0, 0, 0))
         for page, query in zip(pages, (None, "needle")):
             fresh = self.first(pipe, "offline", sid, query=query)
-            self.assertEqual(fresh["items"], page["items"])
+            self.assertEqual(len(fresh["items"]), len(page["items"]))
+            for current, previous in zip(fresh["items"], page["items"]):
+                self.assertTrue(current["rowToken"])
+                self.assertTrue(previous["rowToken"])
+                # Same displayed content after generation change is NOT the
+                # same authorized row binding. All other fields remain exact.
+                self.assertNotEqual(current["rowToken"], previous["rowToken"])
+                self.assertEqual({k: v for k, v in current.items() if k != "rowToken"},
+                                 {k: v for k, v in previous.items() if k != "rowToken"})
         self.assert_safe(pipe)
 
     def test_b2_response_limit_is_atomic_and_smaller_pages_replay_the_same_boundary(self):

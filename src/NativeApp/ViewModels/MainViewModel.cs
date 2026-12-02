@@ -4,6 +4,7 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using WechatMemory.NativeApp.Models;
 using WechatMemory.NativeApp.Services;
+using WechatMemory.NativeApp.Services.Ai;
 
 namespace WechatMemory.NativeApp.ViewModels;
 
@@ -136,8 +137,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     public bool CanSelectConversation => CanWork && !IsContextMode;
     public Conversation? ContextConversation { get; private set; }
     public double GlobalReturnScrollOffset => _globalReturnScrollOffset;
-    public bool CanReturnToSearch => IsGlobalSearchMode && IsContextMode && CanWork;
-    public bool CanBrowseContextConversation => IsGlobalSearchMode && IsContextMode && CanWork;
+    public bool CanReturnToSearch => IsGlobalSearchMode && IsContextMode && !IsAiCitationContext && CanWork;
+    public bool CanBrowseContextConversation => IsGlobalSearchMode && IsContextMode && !IsAiCitationContext && CanWork;
     public bool CanConnect => _operationGate.CanReconnect(IsBusy, _closing);
     public bool CanConnectWechat => _operationGate.CanConnectWechat(IsBusy, _closing, IsConnected, Accounts.Count > 0);
     public bool CanImportJson => _operationGate.CanImportJson(IsBusy, _closing, _worker?.IsAvailable == true);
@@ -185,7 +186,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     // The platform adapter supplies dispatch/startup. Tests exercise these exact
     // production commands and state transitions through an isolated worker pipe.
     internal MainViewModel(Action<Action> enqueue, Func<WorkerClient> startWorker, bool demoMode,
-        Action<string, string>? log = null)
+        Action<string, string>? log = null, IAiSettingsStore? aiSettingsStore = null, IAiProviderFactory? aiProviders = null)
     {
         _enqueue = enqueue;
         _startWorker = startWorker;
@@ -219,6 +220,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         PrepareVoiceCommand = new AsyncRelayCommand(PrepareVoiceModelAsync, () => CanWork);
         Status = _demoMode ? "正在准备测试数据…" : "正在检测本机微信…";
         AccountHint = _demoMode ? "自动化测试数据，不读取微信。" : "正在检测微信账户…";
+        InitializeAi(aiSettingsStore, aiProviders);
     }
 
     partial void OnSelectedConversationChanged(Conversation? value)
@@ -244,6 +246,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     partial void OnIsContextModeChanged(bool value) => UpdateFlags();
     partial void OnUseWechatChanged(bool value)
     {
+        BeginAiSourceChange();
         _connectedMedia = null;
         if (IsConnected) { IsConnected = false; ConnectionLabel = "请重新连接"; }
         if (!value && _worker?.IsAvailable == true) _ = DisconnectSourceInBackgroundAsync();
@@ -355,6 +358,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void SetGlobalSource(string? sourceSessionId)
     {
+        AiSourceCommitted();
         ++_sourceEpoch;
         _globalSearchState.ActivateSource(sourceSessionId);
         ResetMessagePaging(sourceChanged: true);
@@ -456,6 +460,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void UpdateFlags()
     {
+        RefreshAiContext();
         foreach (var name in new[]
         {
             nameof(CanStartOperation), nameof(CanWork), nameof(CanExport), nameof(CanLoadMore), nameof(IsEmpty), nameof(CanManageJobs),
@@ -502,6 +507,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     /// </summary>
     public Task InitializeAsync() => RunAsync(async () =>
     {
+        BeginAiSourceChange();
         _offlineMode = false;
         _offlinePath = null;
         _connectedMedia = null;
@@ -571,6 +577,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 if (capability.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(capability.GetString()))
                     _workerCapabilities.Add(capability.GetString()!);
         ReadMessagePagingCapabilities(hello);
+        ReadAiCapabilities(hello);
         if (hello.TryGetProperty("sourceSessionId", out var sessionElement) && sessionElement.ValueKind == JsonValueKind.String)
             SetGlobalSource(sessionElement.GetString());
         else
@@ -580,6 +587,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task ConnectWechatAsync() => await RunAsync(async () =>
     {
+        BeginAiSourceChange();
         _connectedMedia = null;
         IsConnected = false;
         var current = _worker is { IsAvailable: true } ? _worker : await StartWorkerAsync();
@@ -644,6 +652,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             throw new WorkerException("INVALID_ARGUMENT", "请选择绝对路径的 JSON 文件。");
         var imported = await OfflineImportPreflight.ExecuteAsync(StartDate, EndDate, async () =>
         {
+            BeginAiSourceChange();
             var worker = _worker is { IsAvailable: true } ? _worker : await StartWorkerAsync();
             var response = await worker.RequestAsync("import_json", new { path }, TimeSpan.FromSeconds(120));
             return (Worker: worker, Response: response);
@@ -693,6 +702,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task DisconnectAsync() => await RunAsync(async () =>
     {
+        BeginAiSourceChange();
         if (_worker?.IsAvailable == true)
         {
             try { await _worker.RequestAsync("disconnect", new { }, TimeSpan.FromSeconds(10)); }
@@ -811,6 +821,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (!more) Messages.Clear();
         foreach (var item in result.Items) Messages.Add(item);
         _nextOffset = result.NextOffset; _applied = range; _messageConversationId = conversation.Id;
+        _aiAppliedQuery = query;
         FiltersDirty = false;
         RangeLabel = query is null ? range.Label : $"{range.Label} · 搜索“{query}”";
         MessageSummary = result.Total == 0 ? "此会话在所选条件下没有消息。" : $"已显示 {Messages.Count} / {result.Total} 条消息";
@@ -1426,6 +1437,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         finally
         {
             gateLease.Dispose();
+            _aiSourceChanging = false;
             IsBusy = false;
             ProgressLabel = "";
         }
@@ -1496,7 +1508,10 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        _closing = true; IsConnected = false;
+        _closing = true;
+        BeginAiSourceChange();
+        await Ai.ShutdownAsync();
+        IsConnected = false;
         InvalidateGlobalSource();
         if (_worker is not null) await _worker.DisposeAsync();
     }

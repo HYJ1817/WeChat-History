@@ -33,11 +33,14 @@ public static class MessageProjectionReader
             QuoteSummary = fields.QuoteSummary, QuoteSender = fields.QuoteSender,
             ForwardItems = fields.ForwardItems, ParseStatus = fields.ParseStatus,
             Truncated = fields.Truncated, OmittedCount = fields.OmittedCount,
+            RowToken = fields.RowToken,
         };
     }
 
     public static void Validate(MessageProjection projection)
     {
+        if (projection.RowToken is { } token && (string.IsNullOrWhiteSpace(token) || token.Length > 4096 || token.Any(char.IsControl)))
+            throw InvalidProjection();
         if (projection.OmittedCount is < 0 || Utf8(projection.QuoteSummary) > MaxQuoteBytes)
             throw InvalidProjection();
         long textBytes = Utf8(projection.DisplayKind) + Utf8(projection.ReplyTo) + Utf8(projection.QuoteSummary) +
@@ -63,7 +66,7 @@ public static class MessageProjectionReader
     public static long DisplayBytes(MessageProjection projection)
     {
         long bytes = 64L + Utf16(projection.DisplayKind) + Utf16(projection.ReplyTo) + Utf16(projection.QuoteSummary) +
-            Utf16(projection.QuoteSender) + Utf16(projection.ParseStatus);
+            Utf16(projection.QuoteSender) + Utf16(projection.ParseStatus) + Utf16(projection.RowToken);
         void Visit(IReadOnlyList<ForwardMessageItem>? items)
         {
             if (items is null) return;

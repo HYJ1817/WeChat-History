@@ -1,0 +1,35 @@
+{
+  "package": "microsoft.windows.sdk.net.ref/10.0.19041.57",
+  "files": [
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.net.ref/10.0.19041.57/Microsoft.Windows.SDK.NET.Ref.nuspec",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.net.ref/10.0.19041.57/microsoft.windows.sdk.net.ref.10.0.19041.57.nupkg#Microsoft.Windows.SDK.NET.Ref.nuspec",
+      "bytes": 1345,
+      "sha256": "ab5229d56bc17be4f78440c326aa8376f0577c5121a7c0b5a70b7d2819c6cd9a"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.net.ref/10.0.19041.57/FrameworkList.xml",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.net.ref/10.0.19041.57/microsoft.windows.sdk.net.ref.10.0.19041.57.nupkg#data/FrameworkList.xml",
+      "bytes": 942,
+      "sha256": "c9f0208b1e14425822d54f6271d9c11ec2307772617d4fd7fb02fb0d357dd574"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.net.ref/10.0.19041.57/RuntimeList.xml",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.net.ref/10.0.19041.57/microsoft.windows.sdk.net.ref.10.0.19041.57.nupkg#data/RuntimeList.xml",
+      "bytes": 817,
+      "sha256": "42a5438172736cb0f04fecae83f134f64e97b019ffbed26f78fb06c70a2e8359"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.net.ref/10.0.19041.57/sdk_license.rtf",
+      "source": "https://aka.ms/WinSDKLicenseURL",
+      "bytes": 246945,
+      "sha256": "dd07eb178e00c6bba4148457fc00ff77cd4887eb521d504186fe59c9ec8bbe62"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.net.ref/10.0.19041.57/windows-sdk-redist.html",
+      "source": "https://learn.microsoft.com/en-us/legal/windows-sdk/redist",
+      "bytes": 38643,
+      "sha256": "a70cf5c452f490b31e97191042b81be256cd5da9a8daaf497a68663b32f873ce"
+    }
+  ]
+}

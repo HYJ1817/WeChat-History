@@ -19,6 +19,7 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
     private string? _tempRoot;
     private bool _closing;
     private bool _disposed;
+    private Task? _disposeTask;
     public int ProcessId => _process.Id;
     public string? TempRootPath => _tempRoot;
     public bool IsAvailable { get { lock (_sync) return _terminal is null && !_closing; } }
@@ -109,7 +110,10 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
         }
     }
 
-    public async Task<JsonElement> RequestAsync(string command, object payload, TimeSpan? timeout = null)
+    public Task<JsonElement> RequestAsync(string command, object payload, TimeSpan? timeout = null)
+        => RequestCoreAsync(command, payload, timeout, allowClosing: false);
+
+    private async Task<JsonElement> RequestCoreAsync(string command, object payload, TimeSpan? timeout, bool allowClosing)
     {
         await _serial.WaitAsync().ConfigureAwait(false);
         try
@@ -119,7 +123,7 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
             lock (_sync)
             {
                 if (_terminal is not null) throw _terminal;
-                if (_disposed) throw new WorkerException("WORKER_EXITED", "工作进程已关闭。");
+                if (_disposed || (_closing && !allowClosing)) throw new WorkerException("WORKER_EXITED", "工作进程已关闭。");
                 _pending = completion;
                 _pendingId = id;
             }
@@ -231,30 +235,56 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
         catch (InvalidOperationException) { }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _closing = true;
+        lock (_sync)
+        {
+            // All callers share the same cleanup, including a failure. Reject new/queued work
+            // before waiting for shutdown, without competing with an in-flight serial request.
+            _closing = true;
+            return new ValueTask(_disposeTask ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
         try
         {
-            bool hasPending;
-            lock (_sync) hasPending = _pending is not null;
-            // A running task cannot be interrupted by a second serial request. Stop the owned
-            // process first instead of waiting up to the export timeout on window close.
-            if (hasPending) KillWorkerProcess();
-            else if (IsProcessAlive() && _terminal is null)
-                await RequestAsync("shutdown", new { }, TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            bool canShutdown;
+            lock (_sync) canShutdown = _pending is null && _terminal is null;
+            // In-flight or failed work goes straight to the bounded kill/reap fallback below.
+            if (canShutdown && IsProcessAlive())
+            {
+                var budget = TimeSpan.FromSeconds(2);
+                var clock = Stopwatch.StartNew();
+                await RequestCoreAsync("shutdown", new { }, budget, allowClosing: true).ConfigureAwait(false);
+                // The ACK precedes Python/bootloader cleanup. Give it the remainder of the
+                // same two-second budget to exit, rather than killing immediately after ACK.
+                var remaining = budget - clock.Elapsed;
+                if (remaining > TimeSpan.Zero)
+                {
+                    try { await _process.WaitForExitAsync().WaitAsync(remaining).ConfigureAwait(false); }
+                    catch (TimeoutException) { }
+                }
+            }
         }
         catch (WorkerException) { }
         finally
         {
             Fail(new("WORKER_EXITED", "工作进程已关闭。"));
-            _disposed = true;
-            KillWorkerProcess();
-            try { await ReapAsync().ConfigureAwait(false); }
-            finally { DeleteTempRoot(_tempRoot); }
-            await Task.WhenAll(_stdout, _stderr).ConfigureAwait(false);
-            _process.Dispose();
+            lock (_sync) _disposed = true;
+            KillWorkerProcess(); // Checks the held process: an already-exited worker is not killed.
+            try
+            {
+                await ReapAsync().ConfigureAwait(false);
+                try { await Task.WhenAll(_stdout, _stderr).WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false); }
+                catch (TimeoutException) { throw new WorkerException("WORKER_EXITED", "工作进程输出未能及时关闭。"); }
+            }
+            finally
+            {
+                DeleteTempRoot(_tempRoot);
+                _process.Dispose();
+            }
         }
     }
 

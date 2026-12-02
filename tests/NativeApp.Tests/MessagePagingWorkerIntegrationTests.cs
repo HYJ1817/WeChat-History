@@ -128,7 +128,7 @@ public sealed class MessagePagingWorkerIntegrationTests
         Assert.False(vm.CanLoadMore);
         Assert.True(vm.CanLoadNextMessageBatch);
         Assert.Equal(50, vm.Messages.Count);
-        Assert.Contains("稳定游标", vm.MessagePagingStatus);
+        Assert.Equal("预览分批显示；导出和任务仍读取完整筛选范围。", vm.MessagePagingStatus);
         await vm.LoadMoreCommand.ExecuteAsync(null);
         Assert.Equal(50, vm.Messages.Count); // Legacy loading is not an implicit fallback.
         await vm.NextMessageBatchCommand.ExecuteAsync(null);

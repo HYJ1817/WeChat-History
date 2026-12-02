@@ -23,19 +23,21 @@ public static class WorkerLocator
             if (!File.Exists(python)) throw new WorkerException("WORKER_START_FAILED", "未找到项目的 Python 环境，请先运行 scripts/Prepare-Python.ps1。");
             var info = new ProcessStartInfo(python) { WorkingDirectory = dir.FullName };
             foreach (var arg in new[] { "-I", "-u", script }) info.ArgumentList.Add(arg);
-            AddDemoArguments(info, Path.Combine(dir.FullName, "demo", "conversations.json"));
+            AddDemoArguments(info);
             return info;
         }
         throw new WorkerException("WORKER_START_FAILED", "未找到独立工作进程。请保留完整发布文件夹，不要只复制主程序 EXE。");
     }
 
-    private static void AddDemoArguments(ProcessStartInfo info, string? fallback = null)
+    private static void AddDemoArguments(ProcessStartInfo info)
     {
         if (!StartupOptions.DemoMode) return;
-        string? demo = StartupOptions.DemoPath;
-        if (string.IsNullOrWhiteSpace(demo)) demo = fallback;
-        if (string.IsNullOrWhiteSpace(demo)) return;
+        // Bare/invalid --demo must never silently start a real-mode worker or
+        // substitute repository demo data. DemoPath remains the fixture FILE;
+        // only PickerPathPolicy derives its parent for picker configuration.
+        try { _ = PickerPathPolicy.Create(demoMode: true, StartupOptions.DemoPath); }
+        catch (IOException) { throw new WorkerException("WORKER_START_FAILED", PickerPathPolicy.FailureMessage); }
         info.ArgumentList.Add("--demo");
-        info.ArgumentList.Add(demo);
+        info.ArgumentList.Add(StartupOptions.DemoPath!);
     }
 }

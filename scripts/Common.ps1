@@ -21,6 +21,20 @@ function Get-ProjectPython {
 }
 function Invoke-Checked {
     param([string]$File, [string[]]$Arguments)
-    & $File @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "Command failed (exit $LASTEXITCODE): $File" }
+    $previousErrorActionPreference = $ErrorActionPreference
+    try {
+        # Windows PowerShell 5.1 wraps redirected native stderr in ErrorRecords.
+        # Keep those diagnostics as text without hiding real PowerShell errors.
+        $ErrorActionPreference = 'Continue'
+        & $File @Arguments 2>&1 | ForEach-Object -ErrorAction Stop {
+            if ($_ -is [System.Management.Automation.ErrorRecord]) {
+                if ($_.FullyQualifiedErrorId -notin @('NativeCommandError', 'NativeCommandErrorMessage')) { throw $_ }
+                $_.ToString()
+            } else { $_ }
+        }
+        $exitCode = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $previousErrorActionPreference
+    }
+    if ($exitCode -ne 0) { throw "Command failed (exit $exitCode): $File" }
 }

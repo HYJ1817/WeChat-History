@@ -10,4 +10,3 @@ Pillow==11.3.0
 reportlab==4.5.1
 faster-whisper==1.2.1
 silk-python==0.2.9
-imageio-ffmpeg==0.8.1

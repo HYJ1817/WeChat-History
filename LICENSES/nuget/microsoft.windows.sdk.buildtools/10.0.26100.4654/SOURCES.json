@@ -1,0 +1,23 @@
+{
+  "package": "microsoft.windows.sdk.buildtools/10.0.26100.4654",
+  "files": [
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.buildtools/10.0.26100.4654/Microsoft.Windows.SDK.BuildTools.nuspec",
+      "source": "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/10.0.26100.4654/microsoft.windows.sdk.buildtools.10.0.26100.4654.nupkg#Microsoft.Windows.SDK.BuildTools.nuspec",
+      "bytes": 914,
+      "sha256": "aac383f40ed26caedb6b748ae1470722380039baec34923bb37006517cada5a7"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.buildtools/10.0.26100.4654/sdk_license.rtf",
+      "source": "https://aka.ms/WinSDKLicenseURL",
+      "bytes": 246945,
+      "sha256": "dd07eb178e00c6bba4148457fc00ff77cd4887eb521d504186fe59c9ec8bbe62"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.windows.sdk.buildtools/10.0.26100.4654/windows-sdk-redist.html",
+      "source": "https://learn.microsoft.com/en-us/legal/windows-sdk/redist",
+      "bytes": 38643,
+      "sha256": "a70cf5c452f490b31e97191042b81be256cd5da9a8daaf497a68663b32f873ce"
+    }
+  ]
+}

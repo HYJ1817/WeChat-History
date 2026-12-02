@@ -1,0 +1,34 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<package xmlns="http://schemas.microsoft.com/packaging/2013/05/nuspec.xsd">
+  <metadata>
+    <id>OpenAI</id>
+    <version>2.15.0</version>
+    <authors>OpenAI</authors>
+    <requireLicenseAcceptance>true</requireLicenseAcceptance>
+    <license type="expression">MIT</license>
+    <licenseUrl>https://licenses.nuget.org/MIT</licenseUrl>
+    <icon>OpenAI.png</icon>
+    <readme>README.md</readme>
+    <projectUrl>https://github.com/openai/openai-dotnet/tree/OpenAI_2.15.0</projectUrl>
+    <description>The official .NET library for the OpenAI service API.</description>
+    <releaseNotes>https://github.com/openai/openai-dotnet/blob/OpenAI_2.15.0/CHANGELOG.md</releaseNotes>
+    <copyright>Copyright (c) 2026 OpenAI (https://openai.com)</copyright>
+    <tags>OpenAI openai-dotnet ChatGPT Dall-E</tags>
+    <repository type="git" url="https://github.com/openai/openai-dotnet" commit="df2ac26b0f466aa022d5418833cdf70d86cfd40a" />
+    <dependencies>
+      <group targetFramework="net10.0">
+        <dependency id="System.ClientModel" version="1.16.0" exclude="Build,Analyzers" />
+      </group>
+      <group targetFramework="net8.0">
+        <dependency id="System.ClientModel" version="1.16.0" exclude="Build,Analyzers" />
+        <dependency id="System.Diagnostics.DiagnosticSource" version="10.0.14" exclude="Build,Analyzers" />
+        <dependency id="System.Net.ServerSentEvents" version="10.0.14" exclude="Build,Analyzers" />
+      </group>
+      <group targetFramework=".NETStandard2.0">
+        <dependency id="System.ClientModel" version="1.16.0" exclude="Build,Analyzers" />
+        <dependency id="System.Diagnostics.DiagnosticSource" version="10.0.14" exclude="Build,Analyzers" />
+        <dependency id="System.Net.ServerSentEvents" version="10.0.14" exclude="Build,Analyzers" />
+      </group>
+    </dependencies>
+  </metadata>
+</package>

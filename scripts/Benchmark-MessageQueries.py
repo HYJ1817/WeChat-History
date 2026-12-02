@@ -77,6 +77,47 @@ def source_hashes() -> dict[str, str | None]:
     return {name: file_hash(ROOT / name) if (ROOT / name).is_file() else None for name in SOURCE_FILES}
 
 
+def system_metadata() -> dict[str, Any]:
+    """Native/environment sources only: platform.uname/win32_ver may spawn a shell."""
+    sources = {"platform": "sys.platform", "machine": "unavailable", "processor": "unavailable"}
+    result: dict[str, Any] = {
+        "platform": sys.platform, "machine": "", "processor": "", "system_metadata_sources": sources,
+    }
+    if sys.platform == "win32":
+        for variable in ("PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"):
+            if os.environ.get(variable):
+                result["machine"] = os.environ[variable]
+                sources["machine"] = "os.environ." + variable
+                break
+        if os.environ.get("PROCESSOR_IDENTIFIER"):
+            result["processor"] = os.environ["PROCESSOR_IDENTIFIER"]
+            sources["processor"] = "os.environ.PROCESSOR_IDENTIFIER"
+        try:
+            version = sys.getwindowsversion()
+        except (AttributeError, OSError):
+            pass  # Keep the explicit sys.platform fallback; never try ver/uname.
+        else:
+            result["platform"] = f"Windows-{version.major}.{version.minor}.{version.build}-SP{version.service_pack_major}"
+            result["windows_version"] = {
+                "reported": list(version), "platform_version": list(version.platform_version),
+                "service_pack_major": version.service_pack_major,
+                "service_pack_minor": version.service_pack_minor,
+                "suite_mask": version.suite_mask, "product_type": version.product_type,
+            }
+            sources["platform"] = "sys.getwindowsversion"
+    else:
+        try:
+            version = os.uname()
+        except (AttributeError, OSError):
+            pass
+        else:
+            result["platform"] = "-".join((version.sysname, version.release, version.version, version.machine))
+            result["machine"] = version.machine
+            sources.update(platform="os.uname", machine="os.uname.machine")
+        # No uname -p or other subprocess fallback for a processor description.
+    return result
+
+
 def production() -> tuple[Any, Any, Any, Any]:
     # Explicit repository code only; -I prevents cwd/PYTHONPATH import injection.
     worker = ROOT / "src" / "PythonWorker"
@@ -1539,9 +1580,8 @@ def main() -> int:
         "invocation": {"argv": invocation_argv, "windows_command_line": subprocess.list2cmdline(invocation_argv),
                        "working_directory": str(Path.cwd())},
         "environment": {"python": platform.python_version(), "implementation": platform.python_implementation(),
-                        "sqlite": sqlite3.sqlite_version, "platform": platform.platform(),
-                        "zstandard": importlib.import_module("zstandard").__version__,
-                        "machine": platform.machine(), "processor": platform.processor(), "cpu_count": os.cpu_count()},
+                        "sqlite": sqlite3.sqlite_version, **system_metadata(),
+                        "zstandard": importlib.import_module("zstandard").__version__, "cpu_count": os.cpu_count()},
         "source_sha256_before": before, "source_sha256_after": after,
         "source_files_changed_during_run": [name for name in before if before[name] != after[name]],
         "fixtures_unchanged": unchanged, "fixtures_retained": False, "limits_from_helpers": limits,

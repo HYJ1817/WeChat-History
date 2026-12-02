@@ -152,7 +152,7 @@ public sealed class MessagePagingViewModelTests
         Assert.True(app.Vm.CanLoadMore);
         Assert.False(app.Vm.ShowCursorMessageNavigation);
         Assert.Contains("原有加载更多", app.Vm.MessagePagingStatus);
-        Assert.Contains("未启用有限页窗口", app.Vm.MessagePagingStatus);
+        Assert.Contains("导出和任务仍读取完整筛选范围", app.Vm.MessagePagingStatus);
         Assert.Equal(attempts, app.Requests("get_messages_page").Count);
         await app.Vm.LoadMoreCommand.ExecuteAsync(null);
         Assert.Equal(100, app.Vm.Messages.Count);

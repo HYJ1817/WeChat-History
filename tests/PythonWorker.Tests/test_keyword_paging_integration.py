@@ -145,7 +145,12 @@ class KeywordPagingIntegrationTests(unittest.TestCase):
                 actual = self.collect(self.first(query, "g@chatroom"))
                 expected = [worker._real_message_json(item) for item in reference.items]
                 for item in actual:
+                    token = item.pop("rowToken")
+                    self.assertIsInstance(token, str)
+                    self.assertTrue(token)
                     item["timestamp"] = datetime.fromisoformat(item["timestamp"]).isoformat(timespec="seconds")
+                # Only the new opaque sidecar differs; compare EVERY legacy
+                # field, including media/transcript projection and safe paths.
                 self.assertEqual(actual, expected)
         # Recovery-disabled image/voice messages retain the legacy SYSTEM kind.
         source._voices = source._transcripts = source._images = None
@@ -462,7 +467,7 @@ class KeywordPagingIntegrationTests(unittest.TestCase):
         # Demo supports both keyword snapshots and ordinary immutable B2 slices.
         hello = worker.handle_hello({}, self.context)
         self.assertEqual(hello["sourceCapabilities"]["demo"],
-                         ["message_cursor_pagination", "message_keyword_pagination"])
+                         ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
         conversation = worker._memory_search_conversations(self.context, "demo")[0]
         demo = self.first("", conversation=conversation.id, limit=1)
         self.assertTrue(self.more(demo)["items"])

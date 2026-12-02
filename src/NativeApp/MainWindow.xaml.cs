@@ -1,13 +1,14 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Media;
 using WechatMemory.NativeApp.Models;
 using WechatMemory.NativeApp.Services;
 using WechatMemory.NativeApp.ViewModels;
 using Windows.Graphics;
 using Windows.Storage;
-using Windows.Storage.Pickers;
+using Microsoft.Windows.Storage.Pickers;
 using Windows.System;
 using Windows.UI;
 
@@ -44,6 +45,11 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleBarDragRegion);
         ApplyTitleBarTheme();
         Root.ActualThemeChanged += (_, _) => DispatcherQueue.TryEnqueue(ApplyTitleBarTheme);
+        Vm.Ai.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName is nameof(AiAssistantViewModel.SelectionMode) or nameof(AiAssistantViewModel.SelectionSummary) or nameof(AiAssistantViewModel.CapabilityNotice))
+                DispatcherQueue.TryEnqueue(RefreshAiCheckBoxes);
+        };
         double scale = GetDpiForWindow(WinRT.Interop.WindowNative.GetWindowHandle(this)) / 96.0;
         var workArea = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
         AppWindow.Resize(new SizeInt32(Math.Min((int)(1260 * scale), workArea.Width - 40), Math.Min((int)(800 * scale), workArea.Height - 40)));
@@ -107,6 +113,7 @@ public sealed partial class MainWindow : Window
         _loaded = true;
         bool logging = AppLog.Write("app_started");
         await Vm.InitializeAsync();
+        await Vm.Ai.LoadSettingsAsync();
         if (!logging) Vm.ShowError("日志目录不可写；请将应用放到有写入权限的文件夹。导出仍需选择可写位置。", "LOG_NOT_WRITABLE");
     }
 
@@ -146,11 +153,16 @@ public sealed partial class MainWindow : Window
         if (!Vm.CanImportJson) return;
         try
         {
-            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var paths = PickerPathPolicy.Create(StartupOptions.DemoMode, StartupOptions.DemoPath);
+            var picker = new FileOpenPicker(AppWindow.Id)
+            {
+                SettingsIdentifier = PickerSettingsIdentifiers.For(PickerOperation.ImportJson, StartupOptions.DemoMode),
+            };
+            if (paths.SuggestedFolder is { } root) picker.SuggestedFolder = root;
+            else picker.SuggestedStartFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             picker.FileTypeFilter.Add(".json");
             var file = await picker.PickSingleFileAsync();
-            if (file is not null) await Vm.ImportJsonAsync(file.Path);
+            if (file is not null) await Vm.ImportJsonAsync(paths.ValidateOpenFile(file.Path));
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or IOException or ArgumentException)
         {
@@ -170,14 +182,19 @@ public sealed partial class MainWindow : Window
         };
         try
         {
-            var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var paths = PickerPathPolicy.Create(StartupOptions.DemoMode, StartupOptions.DemoPath);
+            var picker = new FileSavePicker(AppWindow.Id)
+            {
+                SettingsIdentifier = PickerSettingsIdentifiers.For(PickerOperation.Export, StartupOptions.DemoMode),
+            };
+            if (paths.SuggestedFolder is { } root) picker.SuggestedFolder = root;
+            else picker.SuggestedStartFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
             picker.FileTypeChoices.Add(label, new List<string> { extension });
             string name = Vm.SelectedConversation?.Title ?? "wechat";
             foreach (char ch in Path.GetInvalidFileNameChars()) name = name.Replace(ch, '_');
             picker.SuggestedFileName = name + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
             var file = await picker.PickSaveFileAsync();
-            if (file is not null) await Vm.ExportAsync(file.Path, format, format == "pdf" && Vm.IncludePngPages);
+            if (file is not null) await Vm.ExportAsync(paths.ValidateSaveFile(file.Path), format, format == "pdf" && Vm.IncludePngPages);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or IOException or ArgumentException)
         { Vm.ShowError($"无法选择保存位置。请选择当前用户有权限写入的 {label} 文件。", "SAVE_PICKER_FAILED"); }
@@ -264,23 +281,29 @@ public sealed partial class MainWindow : Window
 
     private async void ChooseTargetFolder_Click(object sender, RoutedEventArgs e)
     {
-        string? path = await PickFolderAsync();
+        string? path = await PickFolderAsync(PickerOperation.TargetFolder);
         if (path is not null) Vm.TargetFolder = path;
     }
 
     private async void ChooseVault_Click(object sender, RoutedEventArgs e)
     {
-        string? path = await PickFolderAsync();
+        string? path = await PickFolderAsync(PickerOperation.ObsidianVault);
         if (path is not null) Vm.ObsidianVault = path;
     }
 
-    private async Task<string?> PickFolderAsync()
+    private async Task<string?> PickFolderAsync(PickerOperation operation)
     {
         try
         {
-            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
-            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-            picker.FileTypeFilter.Add("*");
+            var paths = PickerPathPolicy.Create(StartupOptions.DemoMode, StartupOptions.DemoPath);
+            var picker = new FolderPicker(AppWindow.Id)
+            {
+                SettingsIdentifier = PickerSettingsIdentifiers.For(operation, StartupOptions.DemoMode),
+            };
+            if (paths.SuggestedFolder is { } root) picker.SuggestedFolder = root;
+            else picker.SuggestedStartFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            // Modern FolderPicker selects folders only; it has no file-type
+            // filter. This preserves the legacy wildcard/all-folders behavior.
             var folder = await picker.PickSingleFolderAsync();
             if (folder is null) return null;
             if (string.IsNullOrWhiteSpace(folder.Path))
@@ -288,7 +311,7 @@ public sealed partial class MainWindow : Window
                 Vm.ShowError("请选择一个本机磁盘上的普通文件夹，而不是虚拟位置。", "FOLDER_PICKER_FAILED");
                 return null;
             }
-            return folder.Path;
+            return paths.ValidateFolder(folder.Path);
         }
         catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or UnauthorizedAccessException or IOException or ArgumentException)
         {
@@ -565,11 +588,281 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private static void AiId(DependencyObject control, string id) => Microsoft.UI.Xaml.Automation.AutomationProperties.SetAutomationId(control, id);
+
+    private void AiMessageCheckBox_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (sender is CheckBox box) UpdateAiCheckBox(box);
+    }
+    private void AiMessageCheckBox_DataContextChanged(FrameworkElement sender, DataContextChangedEventArgs args)
+    {
+        if (sender is CheckBox box) UpdateAiCheckBox(box);
+    }
+    private void UpdateAiCheckBox(CheckBox box)
+    {
+        box.Visibility = Vm.Ai.SelectionMode ? Visibility.Visible : Visibility.Collapsed;
+        if (box.DataContext is not ChatMessage row) { box.IsEnabled = false; box.IsChecked = false; return; }
+        box.IsEnabled = Vm.Ai.CanSelect(row);
+        box.IsChecked = Vm.Ai.IsSelected(row);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, $"选择用于 AI：{row.Sender} · {row.TimeLabel}");
+    }
+    private void RefreshAiCheckBoxes()
+    {
+        foreach (var box in VisualChildren<CheckBox>(MessageList)) UpdateAiCheckBox(box);
+    }
+    private void AiMessageCheckBox_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not CheckBox { DataContext: ChatMessage row } box) return;
+        Vm.Ai.ToggleSelection(row, box.IsChecked == true);
+        UpdateAiCheckBox(box);
+    }
+    private static IEnumerable<T> VisualChildren<T>(DependencyObject root) where T : DependencyObject
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T value) yield return value;
+            foreach (var nested in VisualChildren<T>(child)) yield return nested;
+        }
+    }
+    private void AiUseAppliedDates_Click(object sender, RoutedEventArgs e) => Vm.Ai.UseAppliedDates();
+    private void AiClearSelection_Click(object sender, RoutedEventArgs e) => Vm.Ai.ClearSelection();
+    private void AiCancel_Click(object sender, RoutedEventArgs e) => Vm.Ai.Cancel();
+
+    private async Task<bool> AiReplacementAsync(string action)
+    {
+        if (!Vm.Ai.NeedsReplacement) return true;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = action,
+            Content = "AI 只保留一个当前版本。这将停止现有任务、撤销旧确认并替换／清空当前结果；请先复制或保存需要保留的文字。已发送的数据无法撤回。",
+            PrimaryButtonText = "明确替换当前版本", CloseButtonText = "保留当前版本", DefaultButton = ContentDialogButton.Close,
+        };
+        AiId(dialog, "AiReplacementDialog");
+        return await dialog.ShowAsync() == ContentDialogResult.Primary;
+    }
+    private async void AiPrepare_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string task } || !Vm.Ai.CanPrepare) return;
+        if (!await AiReplacementAsync("替换当前 AI 任务／结果？")) return;
+        var kind = task switch { "question" => AiTaskKind.Question, "extraction" => AiTaskKind.Extraction, _ => AiTaskKind.Summary };
+        await Vm.Ai.PrepareAsync(kind, replacementConfirmed: true);
+    }
+    private async void AiConfirm_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Vm.Ai.CanConfirm || Vm.Ai.PendingPlan is not { } preview) return;
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "确认将此完整范围发送给模型？",
+            Content = new ScrollViewer
+            {
+                Content = new TextBlock { Text = Vm.Ai.ConsentSummary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+                MaxHeight = 480, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            },
+            PrimaryButtonText = "确认此次范围、任务与接收方并发送", CloseButtonText = "不发送", DefaultButton = ContentDialogButton.Close,
+        };
+        AiId(dialog, "AiSendConsentDialog");
+        bool accepted = await dialog.ShowAsync() == ContentDialogResult.Primary;
+        // Even while the dialog is open the source/config/question may be invalidated.
+        if (!ReferenceEquals(preview, Vm.Ai.PendingPlan)) return;
+        await Vm.Ai.ConfirmAsync(accepted);
+    }
+    private async void AiClearResult_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await AiReplacementAsync("清空 AI 结果及冻结范围？")) return;
+        await Vm.Ai.ClearResultAsync(replacementConfirmed: true);
+    }
+    private void AiCopy_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Vm.Ai.HasResult) return;
+        try
+        {
+            var package = new Windows.ApplicationModel.DataTransfer.DataPackage();
+            package.SetText(Vm.Ai.CopyText());
+            Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
+            Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+            Vm.Ai.ReportCopy(true);
+        }
+        catch { Vm.Ai.ReportCopy(false); }
+    }
+    private async void AiSave_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Vm.Ai.HasResult) return;
+        try
+        {
+            var paths = PickerPathPolicy.Create(StartupOptions.DemoMode, StartupOptions.DemoPath);
+            var picker = new FileSavePicker(AppWindow.Id)
+            {
+                SettingsIdentifier = PickerSettingsIdentifiers.For(PickerOperation.AiMarkdown, StartupOptions.DemoMode),
+                SuggestedFileName = "AI-结果-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"),
+            };
+            if (paths.SuggestedFolder is { } root) picker.SuggestedFolder = root;
+            else picker.SuggestedStartFolder = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+            picker.FileTypeChoices.Add("Markdown", new List<string> { ".md" });
+            var file = await picker.PickSaveFileAsync();
+            if (file is null) { Vm.Ai.ReportSaveCancelled(); return; }
+            await Vm.Ai.SaveResultAsync(paths.ValidateSaveFile(file.Path), overwriteConfirmed: true); // system picker owns overwrite confirmation
+        }
+        catch { Vm.Ai.ReportSaveFailure(); }
+    }
+    private async void AiCitation_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { Tag: string refId }) return;
+        var currentList = Vm.IsContextMode ? ContextMessageList : Vm.IsGlobalSearchMode ? GlobalSearchList : MessageList;
+        double offset = FindScrollViewer(currentList)?.VerticalOffset ?? 0;
+        if (!await Vm.OpenAiCitationAsync(refId, offset)) return;
+        ContextMessageList.UpdateLayout();
+        int focus = Vm.ContextFocusIndex;
+        if (focus >= 0 && focus < Vm.ContextMessages.Count)
+            ContextMessageList.ScrollIntoView(Vm.ContextMessages[focus], ScrollIntoViewAlignment.Leading);
+    }
+    private void AiReturnToBrowse_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Vm.ReturnFromAiCitation()) return;
+        var list = Vm.IsContextMode ? ContextMessageList : Vm.AiReturnWasGlobal ? GlobalSearchList : MessageList;
+        list.UpdateLayout();
+        FindScrollViewer(list)?.ChangeView(null, Vm.AiReturnScrollOffset, null, disableAnimation: true);
+    }
+
+    private StackPanel AiProfileForm(AiProfileEditor profile, string prefix)
+    {
+        var panel = new StackPanel { Spacing = 8 };
+        TextBox TextField(string title, string value, string id, Action<string> set)
+        {
+            var box = new TextBox { Header = title, Text = value, HorizontalAlignment = HorizontalAlignment.Stretch };
+            AiId(box, prefix + id);
+            // TextChanged is queued: Save can otherwise freeze the previous value
+            // and a later notification makes the just-saved profile dirty again.
+            box.TextChanging += (_, _) => set(box.Text);
+            box.TextChanged += (_, _) => set(box.Text); panel.Children.Add(box); return box;
+        }
+        TextField("Base URL（默认 HTTPS；禁止 URL 中凭据／查询串）", profile.Endpoint, "Endpoint", v => profile.Endpoint = v);
+        if (profile.Protocol == AiProtocolKind.OpenAiCompatible)
+        {
+            var api = new ComboBox { Header = "OpenAI 请求 API（不自动回退）", HorizontalAlignment = HorizontalAlignment.Stretch };
+            api.Items.Add("Chat Completions · /chat/completions"); api.Items.Add("Responses · /responses");
+            api.SelectedIndex = profile.ApiKindIndex; AiId(api, prefix + "ApiKind");
+            api.SelectionChanged += (_, _) => profile.ApiKindIndex = api.SelectedIndex;
+            panel.Children.Add(api);
+        }
+        var modelBox = TextField("模型 ID", profile.Model, "Model", v => profile.Model = v);
+        var key = new PasswordBox { Header = "独立 API Key（默认仅内存；也可用自定义鉴权头）", Password = profile.ApiKey, MaxLength = 8192 };
+        AiId(key, prefix + "Key"); key.PasswordChanged += (_, _) => profile.ApiKey = key.Password; panel.Children.Add(key);
+        var loopback = new CheckBox { Content = "明确允许本机回环 HTTP 开发服务（非局域网）", IsChecked = profile.AllowLoopbackHttp };
+        AiId(loopback, prefix + "LoopbackHttp"); loopback.Click += (_, _) => profile.AllowLoopbackHttp = loopback.IsChecked == true; panel.Children.Add(loopback);
+        var remember = new CheckBox { Content = "用 DPAPI CurrentUser 保存此协议密钥", IsChecked = profile.RememberApiKey };
+        AiId(remember, prefix + "RememberKey"); remember.Click += (_, _) => profile.RememberApiKey = remember.IsChecked == true; panel.Children.Add(remember);
+        var headers = new TextBox
+        {
+            Header = "自定义请求头（每行 Header-Name: value；敏感值默认仅内存）",
+            PlaceholderText = "Header-Name: value", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap,
+            MinHeight = 76, MaxHeight = 160, MaxLength = 32768,
+        };
+        // Restore text after multiline configuration, but before subscribing to edits.
+        headers.Text = profile.CustomHeadersText;
+        AiId(headers, prefix + "Headers");
+        headers.TextChanging += (_, _) => profile.CustomHeadersText = headers.Text;
+        headers.TextChanged += (_, _) => profile.CustomHeadersText = headers.Text; panel.Children.Add(headers);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "自定义头随模型列表、测试和分析请求发往此地址，并覆盖同名默认头。仅向可信服务发送凭据。",
+            TextWrapping = TextWrapping.Wrap, FontSize = 11,
+        });
+        var rememberHeaders = new CheckBox { Content = "用 DPAPI CurrentUser 保存此协议的自定义请求头", IsChecked = profile.RememberCustomHeaders };
+        AiId(rememberHeaders, prefix + "RememberHeaders"); rememberHeaders.Click += (_, _) => profile.RememberCustomHeaders = rememberHeaders.IsChecked == true; panel.Children.Add(rememberHeaders);
+        var fetchModels = new Button { Content = "获取模型列表（联网，不发送聊天）" };
+        AiId(fetchModels, prefix + "FetchModels"); panel.Children.Add(fetchModels);
+        var models = new ComboBox { Header = "可选模型（兼容性未验证）", ItemsSource = profile.Models, DisplayMemberPath = "Id", HorizontalAlignment = HorizontalAlignment.Stretch };
+        AiId(models, prefix + "Models");
+        models.SelectionChanged += (_, _) => { if (models.SelectedItem is AiModelOption model) { modelBox.Text = model.Id; } };
+        panel.Children.Add(models);
+        var modelStatus = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 11 };
+        modelStatus.SetBinding(TextBlock.TextProperty, new Binding { Source = profile, Path = new PropertyPath(nameof(AiProfileEditor.ModelCatalogStatus)), Mode = BindingMode.OneWay });
+        AiId(modelStatus, prefix + "ModelStatus"); panel.Children.Add(modelStatus);
+        fetchModels.Click += async (_, _) =>
+        {
+            fetchModels.IsEnabled = false;
+            try { await Vm.Ai.FetchModelsAsync(profile, userInitiated: true); }
+            finally { fetchModels.IsEnabled = true; }
+        };
+        TextField("模型上下文预算（token，本机估计约束）", profile.ContextBudget, "ContextBudget", v => profile.ContextBudget = v);
+        TextField("单次最大输出 token", profile.OutputBudget, "OutputBudget", v => profile.OutputBudget = v);
+        return panel;
+    }
+    private async void AiSettings_Click(object sender, RoutedEventArgs e)
+    {
+        var content = new StackPanel { Spacing = 10, MaxWidth = 600 };
+        content.Children.Add(new TextBlock
+        {
+            Text = "编辑设置会停止当前任务并撤销确认。加密保存绑定当前 Windows 用户，不防同用户恶意进程，换机可能无法解密。",
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var protocol = new ComboBox { Header = "明确选择活动协议", HorizontalAlignment = HorizontalAlignment.Stretch };
+        protocol.Items.Add("OpenAI 兼容（Chat Completions / Responses）"); protocol.Items.Add("Anthropic 原生 Messages");
+        protocol.SelectedIndex = Vm.Ai.ActiveProtocolIndex;
+        protocol.SelectionChanged += (_, _) => Vm.Ai.ActiveProtocolIndex = protocol.SelectedIndex;
+        AiId(protocol, "AiActiveProtocol"); content.Children.Add(protocol);
+        content.Children.Add(new Expander { Header = "OpenAI 兼容独立配置", IsExpanded = true, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = AiProfileForm(Vm.Ai.OpenAi, "AiOpenAi") });
+        content.Children.Add(new Expander { Header = "Anthropic 原生独立配置", IsExpanded = true, HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Content = AiProfileForm(Vm.Ai.Anthropic, "AiAnthropic") });
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "AI 模型设置",
+            Content = new ScrollViewer { Content = content, MaxHeight = 500, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            PrimaryButtonText = "保存设置", SecondaryButtonText = "测试连接…", CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close,
+        };
+        AiId(dialog, "AiSettingsDialog");
+        dialog.Opened += (_, _) =>
+        {
+            foreach (var button in VisualChildren<Button>(dialog))
+            {
+                if (button.Content as string == "保存设置") AiId(button, "AiSaveSettingsButton");
+                if (button.Content as string == "测试连接…") AiId(button, "AiTestConnectionButton");
+            }
+        };
+        dialog.PrimaryButtonClick += async (_, args) =>
+        {
+            var deferral = args.GetDeferral();
+            try { args.Cancel = !await Vm.Ai.SaveSettingsAsync(); }
+            finally { deferral.Complete(); }
+        };
+        dialog.Closing += (_, _) => Vm.Ai.CancelModelFetch();
+        if (await dialog.ShowAsync() != ContentDialogResult.Secondary) return;
+        long testConfigurationRevision = Vm.Ai.ConfigurationRevision;
+        var confirm = new ContentDialog
+        {
+            XamlRoot = Root.XamlRoot, Title = "只用固定合成文本测试连接？",
+            Content = new TextBlock { Text = Vm.Ai.ConnectionTestSummary, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true },
+            PrimaryButtonText = "确认仅发送合成测试文本", CloseButtonText = "不测试", DefaultButton = ContentDialogButton.Close,
+        };
+        AiId(confirm, "AiTestConnectionDialog");
+        if (await confirm.ShowAsync() == ContentDialogResult.Primary && testConfigurationRevision == Vm.Ai.ConfigurationRevision)
+            await Vm.Ai.TestConnectionAsync(userConfirmed: true);
+    }
+
     private async void OnClosing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose) return;
         args.Cancel = true;
         if (_closeInProgress) return;
+        if (Vm.Ai.IsWorking)
+        {
+            _closeInProgress = true;
+            try
+            {
+                var warning = new ContentDialog
+                {
+                    XamlRoot = Root.XamlRoot, Title = "AI 任务仍在进行",
+                    Content = "关闭会停止接收并释放本地范围，已有草稿不会自动保存。已发送的数据无法撤回，服务端仍可能处理或计费。本地读取将有界等待后沿用原工作进程清理。",
+                    PrimaryButtonText = "仍要停止并关闭", CloseButtonText = "返回应用", DefaultButton = ContentDialogButton.Close,
+                };
+                AiId(warning, "AiCloseConfirmationDialog");
+                if (await warning.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+            catch (Exception ex) when (ex is System.Runtime.InteropServices.COMException or InvalidOperationException) { return; }
+            finally { _closeInProgress = false; }
+        }
         if (Vm.IsPruneExecuting)
         {
             _closeInProgress = true;
