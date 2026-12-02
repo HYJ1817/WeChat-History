@@ -1,9 +1,90 @@
 # 最终实现与验证报告
 
-> 日期：2026-11-27
-> 范围：把原项目尚未迁移的真实微信读取、导出、媒体、语音、任务/场景/投递与原生界面补齐，并完成本机验证、便携发布与当前用户安装包发布。
-> 说明：本报告只记录工程结果，不包含任何真实聊天内容、账户名、绝对数据路径或密钥。
+> 日期：历史阶段报告（2026-11-27 起，增量记录至 2026-12-01）
+> 范围：保留 v0.2.0/v0.3.0 已完成工作的可追溯历史，并记录 v0.4.0 候选状态；本文不是当前发布批准或当前候选最终验收报告。
+> 说明：本报告只记录工程结果，不包含任何真实聊天内容、账户名、私人绝对数据路径或密钥。
 > 命名说明：本报告记录的历史交付物曾使用 `NativeApp.exe`；当前仓库项目、程序集与本地便携版统一使用 `WeChat-History`。历史验证记录保留原名以确保可追溯。
+
+<a id="v040-validation"></a>
+
+## v0.4.0 收口状态（2026-12-02；candidate11 验收完成）
+
+当前版本为 `0.4.0` / `0.4.0.0`。**candidate11 为本次发布的验收候选**，全部验收窗口在 2026-12-01/02 完成；历史候选（candidate01–10）的失败与部分通过保留于下文详细表，不与 candidate11 的单一窗口结果拼接，也不改判。
+
+- **冻结实物**（`artifacts/candidate11-build-package-20261201-21c9b195c019413386cd03fa6fb073b0/packages-completed/`，开发目录 artifacts 不进 git）：便携 ZIP SHA-256 `60e936de70e937b4f65398d218c151c865fa0fe842cf9187aef50f7a67fa033b`；安装器 SHA-256 `19d2d899a7a8fd86280378d1161494a15a44ea682ef1d6eaec66297d4144f311`；RELEASE-MANIFEST SHA-256 `7c63925c1e09c85c8a8cd6c9af998028fb0e721d1e46a85dc71dc044aa557821`；同批含 FFmpeg 净化源码包 `ffmpeg-9.0.3-zlib-1.4-minimal-sources-20261130-public-sanitized.zip`（SHA-256 `6a6f96238d207ef60c7a8a09e818c35ed0ef3b3fb21a8e414b7c7f18a955de43`）。应用目录载荷 1080 文件逐文件 hash 绑定；卸载清单 1078 个交付文件。
+- **最终源码回归窗口**（`artifacts/candidate11-source-obswait-rebind-final-20261202-c40c92af3182417b99ddec4111bd9d36/`，单一窗口全部通过、无重试、无拼接）：Native Release **733/733** 执行实例（0 failure/error/skip，exit 0）；Python **443/443**；AI 基础设施 **30/30**；release tooling **73/74**（1 个 method 内的 file-symlink subcase 因本机权限 skip，非 method 失败）。该窗口绑定精确输入清单，不覆盖其后任何文件变化；更早的 calendar/spawnfix 窗口为独立历史结果，windowless/fixture 两轮失败记录保留不改判。
+- **正式打包 UI 验收**（`artifacts/candidate11-ui-r6-20261202-6148610a7cef4ea3a95f299cced2c54a/`，同一候选单一窗口 `allPassed=true`）：Settings 6 cells/21 checks、Core 6/10、Edges 10/6、Guards 0/14、Selection 0/8、SettingsRestart 0/13 全部通过；HTTP 计数与 loopback 假服务预期精确一致。证据边界不变：合成离线数据、loopback 假服务、本机单一 144-DPI 深色环境。
+- **便携版入口验收**（`artifacts/entrypoint-acceptance-draft/portable-matrix-run6/`，21/21 单一窗口）：20 例 passed + 1 例 blocked-by-design（见下文披露 5）。涵盖全部 sidecar/应用/许可证缺失与畸形布局、7 种非法参数形态、同意 Y/N、同意后 sidecar 撤回拒止、启动失败 exit 3。
+- **安装器入口验收**（`artifacts/entrypoint-acceptance-draft/installer-matrix-run3/`，19/19 单一窗口）：18 例 passed + 1 例 blocked-by-design（文件符号链接需管理员，见披露 5）。涵盖 sidecar/演示缺失与畸形布局、3 种 silent 拒绝的零窗口 WinEvent 证明、7 种非法参数形态、两页许可分别取消（exit 1）、Finish 时 sidecar 撤回的启动失败链路（exit 3）、以及完整安装-运行-卸载循环（含演示应用启动 UIA 证据、双重所有权短路保护、载荷逐字节 SHA-256 删除验证、注册表精确值与哨兵保留、快捷方式创建/清除、机器零残留）。
+
+### 入口验收的机器限定事实与如实披露
+
+1. **同意输入层**：便携版 Y/N 同意以控制台输入记录（WriteConsoleInputW，证据标注 `console-input-records`）注入经归属证明的受证控制台；这是 choice.exe 读取的真实输入面，但**不是键盘输入**——SendInput/AttachThreadInput 在本机 pseudo-console 线程上结构性不可用（win32 87）。安装器交互为原生消息层（WM_COMMAND 投递、BM_GETCHECK/SETCHECK 状态机双向转换证明），同样不声称键盘/鼠标。
+2. **许可证查看器**：本机 shell 文件关联激活对全部文件类型损坏（`start`/ShellExecuteEx/Shell.Application/rundll32/计划任务中转均静默不产生查看器进程，连 `.html` 亦然；URL 激活与直接查看器执行正常）——本机 OS 层缺陷，非产品行为。已验证：两份许可文件字节精确、hash 绑定、查看器能力经**直接执行**证明（RTF→WINWORD 全文 hash `190ce1b6…`；TXT→notepad 全文 hash `a9be3e30…`）；**屏幕上的查看器窗口未在活体流程中验证**——用户机器关联正常时不受影响。安装器两页许可的页面内容（全文长度+hash）与同意/拒绝交互已在安装矩阵中完整验证。
+3. **conhost 退出码 109**：ConPTY 托管下控制台会话自然拆除的确定性退出码（6/6 次重复、有无 harness 交互均一致，证据 `qualification/conhost-exit-results.json`），属 OS 层非产品行为；退出策略仅对精确 System32 路径绑定的 conhost.exe 接受 0/109。
+4. **start 失败对话框**：cmd `start` 对缺失可执行文件弹出模态任务对话框（DirectUIHWND 内容、单个“确定”按钮，标题为缺失路径），**批处理在对话框解除前无法到达 errorlevel 门禁**——隐藏控制台中同样出现，且不会自动解除。验收以 PostMessage WM_COMMAND 执行用户解除动作（证据 `dialog-start-failure.json`），随后精确验证根进程 exit 3。即：LaunchFailure 的 exit 3 契约成立，但依赖用户解除该对话框——产品行为如实记录。
+5. **SidecarLeafReparse**：文件符号链接在本机需管理员权限，该负向用例记为 blocked（如实结果，矩阵不因此停止）；无需特权的 SidecarAncestorReparse（junction）实际验证通过。
+6. **机器洁净**：每例前后验证无 WeChatMemory 注册表残留、无快捷方式残留、worker-temp 空或不存在、无僵尸进程；完整安装-卸载循环验证载荷逐字节 SHA-256、注册表精确值、以及非自有哨兵文件/注册数据在卸载后完整保留。
+7. **NSIS 临时卸载程序残留**：`%TEMP%\~nsuN.tmp\Un.exe` 的自删除在验收机上**任何**已观察运行中都未完成——包括完全正常的成功卸载（载荷/注册表/快捷方式精确删除、exit 0）。残留为惰性静态副本（无进程持有、无文件锁、无重启待删注册项、不会再次执行，随普通临时目录清理回收）。这是 NSIS 平台层行为（运行中的映像无法删除自身，依赖脆弱的外部删除步骤），**不是产品删除失败**；产品的卸载正确性门禁（载荷精确删除、哨兵保留、注册表/快捷方式清理、退出码、完整进程谱系）均逐项断言通过。证据中如实记录 `naturalCleanup:false` 并由验收工具逐字节核验后精确清理；最终用户机器上可能出现同样残留。本机存在数月前的空 `~nsu` 壳目录，证明空壳驻留是通用 NSIS 行为。
+8. **安装路径长度边界**：目标目录完整路径超过约 259 字符时 NSIS 解压弹出模态写入错误对话框（中止/重试/忽略）而无法完成；载荷最深许可路径约 140 字符。用户遇此边界看到显式对话框，无静默损坏；README 与发布说明均已披露。验收矩阵使用短临时根下含非 ASCII 叶名的安装目标。
+9. **仍未验证**：真实微信/聊天、真实 provider/API、干净机器、完整 DPI/主题矩阵、中文 IME、Narrator、代码签名。演示 fixture 全部合成，不含真实聊天。
+
+- A/B/C 跨会话搜索、上下文、游标/关键词分页与规范正文已包含在 v0.3.0 发布源码（`254403b`）；当前候选继承这些能力并新增 AI 助手，不把 A/B/C 改写成 v0.4.0 首次新增，也不以源码核对替代最终分发包验收。
+- Native 端独立负责 HTTP/SDK、端点、API Key 与自定义请求头；Python worker 只做本地 AI scope 准备、证据读取和引用定位，不持有服务凭据或自定义请求头，也不调用模型。
+- OpenAI 兼容 Chat Completions / Responses 和 Anthropic 原生 Messages 都需明确选择；协议/API 间不自动 fallback。OpenAI 兼容两种接口每次都在请求中设置 `store:false`，不使用 `previous_response_id`、conversation ID 或历史记录。该值是客户端请求选项，不保证第三方服务遵从或不保留数据。
+- OpenAI 与 Anthropic 配置分别支持多行自定义请求头；Key 与自定义头均默认只在内存，可按协议分别选择使用 Windows DPAPI `CurrentUser` 加密保存。密钥/头值不进入普通 JSON 配置、日志、导出或 worker。用户主动获取模型列表会通过当前协议的地址和鉴权头执行 GET；目录分页/去重后供用户选择，手填模型 ID 保留且不会自动切换模型/API。
+- 每个 AI 任务先在本机完整准备并校验范围，显示收件方、任务、范围与正文预览并取得明确的一次性同意后，Native 才外发。编辑协议/API、服务配置、问题或范围会撤销旧授权。模型输出按不可信文本处理，不作为操作指令执行。
+- UI 证据限于合成离线数据、loopback 假服务和本机单一 144-DPI 深色环境。candidate04 的 SettingsRestart 确有实际运行记录，保留原断言，仅增补截图 driver，不能再写成“仅 AST / 从未运行”；但它属于 dirty、未提交的历史候选，不是当前快照验收。最新正式 UI candidate10 的失败与未运行项见下表。真实 provider/API、真实微信/聊天、干净机器、完整 DPI/主题、中文 IME、Narrator、签名安装器/代码签名仍未验证。
+- 历史 postfix 源码回归窗口的分别结果为 Native Release **682/682**、Python **433/433**、基础设施 **25/25**、发布脚本静态检查 **39/39**、许可证恢复 **6/6**，详见 `artifacts/ai-v040-postfix-regression-20261130-01/final-summary.json`。摘要记录 305 文件来源清单 SHA-256 `93c0ab8a2f77edb96e8b45076c73f98d2b406c1ae6cd7b9172eb47cf116b5f87`，仅标识该测试窗口，不证明随后文档、许可索引与静态断言编辑后的当前文件 bytes 相同；窗口后的定向检查与材料逐文件核验记录在 `artifacts/ai-v040-doc-static-20261130-01/`。更早独立窗口的 Native **682/682**、Python **425/425** 与基础设施 **23/23** 见 `artifacts/ai-v040-full-regression-20261130-01/final-summary.json`；新增 SettingsRestart 结构检查后，基础设施 **24/24** 另行通过，见 `artifacts/ai-settings-restart-acceptance-20261130-01/final/validation.md`；再修复重启阶段匹配、重复关窗并严格读取 UIA 设置值后，基础设施 **25/25** 另行通过（45.650 秒），见 `artifacts/ai-settings-property-reads-green-20261130-01/verification.md`。这些是不同执行窗口，不是一次合并计数；更早的 Python 425/425 也保留为该窗口历史结果。后者包含 17 个 UIA 元数据边界用例，手填模型 ID 也已纳入重启套件断言，但这些仍不是实际设置持久化或 WinUI 验收。不能把不同窗口计数相加，也不可据此宣布正式打包 UI 通过。最初一次 Python 环境运行失败的原始记录及根因调查保留在同一回归证据目录；修正到仓库外的合成 TEMP 后，该轮完整 Python 重跑为 425/425。另有一项证据命名更正：full-regression runner 的 `nativeAssetsSha256*` 字段实际对应 `tests/NativeApp.Tests/obj/project.assets.json`（SHA-256 `94f0bf74ec06c21fcb42865299bfc226ba30041b1d6e80f72cc921c008b303a7`），不是发布工程输入。`Publish.ps1` 读取的是 `src/NativeApp/obj/project.assets.json`；该文件独立实测 SHA-256 为 `721964045279479bcb01a70f67d820a749e1019fa920e7dcc95d19b69819a4f6`。因此旧字段只证明测试项目 assets 在该轮稳定，不作为最终应用发布资产或依赖闭包证据。
+- 历史 -04 WinUI 候选在正式 Settings 测试中失败，并停止依赖的 Core/Edges/Guards/Selection 与双协议重启测试；独立的关闭按钮视觉/未保存编辑保留检查通过。失败的原始报告保持在 `artifacts/ai-continuation-ui-20261129-04/`，不改判通过。`artifacts/ai-status-presence-fix-20261130-01/handoff.md` 是测试 harness 的八个 RED 反例和两项 GREEN 方法结果，不是产品验收。
+- SDK 许可全文收集、上游依赖与候选发布包快照应分别核对。根 `LICENSES/AI-RESOLVED-SOURCES.json` 已为 schema 2：只保留 `ai-continuation-publish-20261129-04` 为 `historical_frozen_candidate` / `not_asserted`，不含 `currentSnapshot`，`candidateSnapshots` 有意为空；各生成 build 应由其 `BUILD-INFO.json` / `BUILD-SOURCE-MANIFEST.json` 绑定精确 source index、assets/deps、license report 与 payload，不能把生成物 hash 回写 source index。故不能据此写“新包已许可闭包”。Windows SDK NET.Ref 精确包的官方 REDIST 再分发依据及 NuGet/DLL 对应关系已建立，不再将取得额外微软书面确认列为工程来源证据门禁；但官方 RTF 要求分发方及外部用户接受至少同等保护条款，并限定 setup 中可分发代码须未修改且仅作为 setup 一部分。当前 v0.4 NSIS 的两页许可证已用 NSIS 3.10 编译，并含 silent-install abort；**该段此后的运行时验证已在 candidate11 完成**：安装器入口矩阵 run3 单一窗口验证了真实向导的逐页许可全文（长度+hash 绑定）、同意/拒绝/取消交互、silent 拒绝零窗口与完整安装-卸载循环；便携入口矩阵 run6 单一窗口验证了交互 Y/N 同意分支、缺失/畸形布局拒止与应用启动。便携脚本可被直接运行 EXE 绕过，不是应用强制接受机制；查看器活体窗口受本机 shell 关联层缺陷限制（披露 2）。README 已列明相对于应用目录的两份预期全文路径，最终归档中的文件与路径已在矩阵中逐字节核对。本节其余历史判断（-04 冻结候选、编译期与负向布局检查）按原样保留为当时记录。仅附 notices/RTF 或成功编译不代表已满足。最小 FFmpeg 的来源、许可文件、当前 EXE 与独立脱敏源码 ZIP 已有带 hash 的材料记录，但 ZIP 尚未公开发布，实际新候选 payload 闭包仍待核验，字节可复现性未建立，专利清查及正式法律审查未进行；历史 Gyan GPL 候选记录保留但不是当前最小 payload。材料收齐不等于发布批准。入口脚本后续证据见 `artifacts/entrypoint-draft-fixcheck-20261130-01/summary.md`；当前发布门禁见 `artifacts/ai-v040-doc-closure-20261130-01/release-notes.md`。
+
+### Picker 源码迁移与后续改动
+
+`MainWindow.xaml.cs` 的 JSON 导入、普通导出、共享文件夹选择 helper（目标文件夹 / Obsidian vault）和 AI Markdown 保存四处调用点，已由旧 picker 迁至 `Microsoft.Windows.Storage.Pickers`，以 `AppWindow.Id` 绑定所属窗口。`SuggestedFolder` 使用目录字符串，文件/文件夹结果读取 `.Path`；这不是只编译 API 探针而未迁移产品的阶段。
+
+`PickerPathPolicy` 对 demo 要求显式合成 JSON fixture 文件，创建 picker 前验证、返回选择后重新校验；无效或缺失 fixture 在 worker 启动前 fail-closed，不改用仓库默认数据或真实模式。`SuggestedFolder` 只是 Shell 提示，不是访问沙箱；demo 的返回路径另有 fixture 根边界检查，非 demo 不受该目录限制。`SettingsIdentifier` 按 ImportJson / Export / TargetFolder / ObsidianVault / AiMarkdown 五种操作分开，demo 另用进程内随机标识，不能由源码/编译通过推断 Shell 历史隔离或 setter 运行时接受。
+
+已归档的通过窗口包含针对大小写敏感 sibling 越界及映射网络盘 / SUBST 的策略修正。其后独立复核发现逐段 `*` 枚举所有兄弟项不必要地读取额外名称并要求目录列表权限；随后 policy/tests 的已知路径只读句柄 metadata 与真实 file identity 查询修复已落地。**这项后续改动不由前一绿色窗口覆盖，待新回归及运行验证；picker 运行时窄验证尚未执行，Settings gate 未解决。**
+
+### 单一详细验证表：窗口、候选与未验证项
+
+2026-11-30 的 candidate04–10 均为独立候选，不与 2026-11-29 的 `ai-continuation-...-04` 混淆；不覆盖旧证据，不把旧包改名 final，也不跨候选拼接部分通过。
+
+| 窗口 / 候选 | 已有记录 | 接受边界 |
+|---|---|---|
+| candidate01（历史） | finalize 因 `LICENSES/python-runtime/av-18.1.1.dist-info/__pycache__` 被拒绝，exit 1，无 BUILD-INFO | 该次 worker/UI 未运行；之后确有新构建，不再写“从未重建” |
+| candidate04（历史） | 完整候选校验、packaged worker 15/15 stages / 52 RPC、Settings / Core / Edges / Guards / Selection / SettingsRestart 六套及生命周期通过 | dirty、未提交快照；SettingsRestart 是原断言加仅截图增补 driver，不是当前源码或 final 验收 |
+| candidate05 | Settings/Core 通过；Edges 最后一 cell 的草稿保存等精确文件超时，另有 app force | Edges 失败；Guards / Selection / SettingsRestart 未运行；根因未唯一确定 |
+| candidate06 | Settings import 严格 filename-field 选择失败 | 后五套未运行，生命周期未通过 |
+| candidate07 | PowerShell NativeCommandError 导致构建 exit 1，无 BUILD-INFO / packaged worker | worker/UI 未运行；不是一次 picker UI 结果 |
+| candidate08 | Settings filename readiness 超时 | 后五套未运行，生命周期未通过 |
+| candidate09 | fresh Publish、完整校验和 worker 通过；Settings foreground 失败 | 未进入 filename readiness；后五套未运行，生命周期未通过 |
+| candidate10（最近正式 UI） | fresh Publish、完整 provenance/inventory 与 packaged worker 15/15 stages / 52 RPC 通过；Settings 仅运行一次，严格 filename readiness 超时 | Core / Edges / Guards / Selection / SettingsRestart 五套 NOT RUN；app 被 harness force，`lifecyclePassed=false`，HTTP 0；整体未接受 |
+| candidate10 离线预检（历史） | picker/readiness/foreground 合同 13 tests，0 failure/error/skip；release 55 tests，0 failure/error、3 个 symlink 权限 skips | 定向/离线，不抵消 UI 失败，不加进 Native/Python 全量 |
+| repo 内 TEMP/TMP 回归（历史） | Native Release 686/686；Python 435 discovered/run，356 passed、1 failed testcase、78 errored testcases、0 skipped，exit 1；79 error entries 包含一个用例的两个 subtest errors | jobs_root 安全保护拒绝仓库内路径，是 harness/环境布局错误，不是已确认产品缺陷；保留失败，不再称最新未绿 |
+| 外部 scratch runner 错误（历史） | 收集 435 项，在首个测试方法运行前因日志二进制流触发 `TypeError` 而 exit 1 | 无有效 pass/fail/error/skip 计数；不是产品测试结果，不把 runner 修正冒充 suite 通过 |
+| 初次现代 picker 迁移（历史） | Debug / test build 成功；留存的定向 TRX 为 38/38 passed；最初 32 passed、2 failed 的权限受限尝试也保留 | 无运行时 picker；真实文件 symlink / dangling symlink 遍历未实测；这一旧定向结果不覆盖后续策略修改 |
+| 中间源码窗口（历史） | Native 724/724、Python 435/435 通过，但 policy 文件在该测试窗口前后发生变化 | 来源完整性未通过，不作为当前冻结快照接受依据 |
+| 修复后源码窗口 `b36ebe30a67a4b3ababaef457bf4240f` | Native Release 731 条独立 executionId 全部通过，0 failure/error/skip；Python 435 discovered/run/passed，0 failure/error/skip；两套各一次、无重试、exit 0 | 310 文件 before/after 哈希、HEAD、branch、git status 未变，仅绑定该窗口；不覆盖之后文档或身份查询代码变更，不是 UI 验收 |
+| 2026-12-01 离线基础设施自检 | AI infrastructure 28 methods、release tooling 55 methods、NSIS identity 15 methods，均无 failure/error，各 suite 及顶层 exit 0 | release 的一个 method 含 3 个 file-symlink subcases 因权限 skip，不是 3 个完整 methods；不与 Native/Python 合成总数，不是 candidate/UI/installer/portable 接受 |
+| 通过窗口后的身份查询修复（已落地） | policy/tests 已改为已知路径只读句柄 metadata + 真实文件身份，避免兄弟项枚举 | 已由 candidate11-source-obswait-rebind-final 单一窗口覆盖（Native 733/733、Python 443/443、infra 30/30、release 73/74） |
+| candidate11 构建与打包（2026-12-01/02） | 完整 provenance/inventory、packaged worker 验收、NSIS v3.10 编译；冻结 zip/setup/manifest 哈希见上文 | 实物在 artifacts，不进 git；release 分发物为同一冻结字节 |
+| candidate11 六套正式 UI（r6 单一窗口） | Settings 6/21、Core 6/10、Edges 10/6、Guards 0/14、Selection 0/8、SettingsRestart 0/13 全部通过，allPassed=true，HTTP 计数精确 | 合成离线数据 + loopback 假服务 + 单 144-DPI 深色环境边界不变；历史 C10 失败不拼接不改判 |
+| candidate11 便携入口矩阵（run6 单一窗口） | 21/21：20 passed + 1 blocked-by-design（文件符号链接需管理员）；同意/拒绝/撤回/启动失败全链路退出码精确，机器零残留 | 查看器活体窗口受本机关联层缺陷限制未验证（见披露 2）；输入层为 console-input-records 非键盘（见披露 1） |
+| candidate11 安装器入口矩阵（run3 单一窗口） | 19/19：18 passed + 1 blocked-by-design（文件符号链接需管理员）；负向/取消/silent/启动失败退出码全部精确；完整循环双向运行选择与哨兵保留全部验证 | silent 零窗口 WinEvent 证明；对话框文本精确断言；安装/卸载完整循环含载荷逐字节、注册表精确值与哨兵保留；交互层为原生消息投递（WM_COMMAND/BM_*），非键盘鼠标 |
+| 当前产品与分发状态 | candidate11 验收完成，本提交即 v0.4.0 发布内容 | 真实微信/真实 provider/干净机器/完整 DPI-主题/中文 IME/Narrator/代码签名仍未验证 |
+
+### 计数、来源清单与证据定位
+
+- **修复后源码窗口**：[result.json](../artifacts/source-regression-post-picker-20261201-b36ebe30a67a4b3ababaef457bf4240f/result.json)、[evidence-audit.json](../artifacts/source-regression-post-picker-20261201-b36ebe30a67a4b3ababaef457bf4240f/evidence-audit.json) 与 [Native 发现口径](../artifacts/source-regression-post-picker-20261201-b36ebe30a67a4b3ababaef457bf4240f/native-discovery-interpretation.json)。Native TRX 有 682 个 UnitTest definitions、731 个唯一 executionId；一项定义关联多条执行结果，不能把它们叫作 731 个预发现用例。adapter 只报告发现 1 个程序集，没有预执行 case 数；原始 JSON 的 `discovered:682` 指 TRX definitions，不是额外 list-tests 或 suite 重跑。
+- **快照边界与隔离**：该窗口 310 文件 manifest SHA-256 为 `46ee1b0b29b5a9d96a26be7431b80fcc5ec3f7bd81ab0dba2e8a419f51be6293`，只标识该窗口。本次文档修改及后续 policy/tests 变化后，不声称全树仍与它相同。KnownFolder（LocalApplicationData）和 TEMP 均实测落在仓库外的自有 GUID scratch；没有实际使用真实用户 profile 例外。cleanup 仅精确清理自有 scratch，其父目录/兄弟目录未被清理步骤枚举或删除；该事实不替后续 picker 路径查询设计背书。
+- **离线基础设施**：[run-results.json](../artifacts/offline-infrastructure-selfcheck-20261201-614fa023af38442baa7c6cf7d3919d63/run-results.json) 保留三组 method 与 subcase skip 口径。固定 NSIS 编译器仅实际调用一次 `makensis /VERSION`，精确 stdout 为 `v3.10`（5 bytes）、stderr 为 0；其余为离线/静态合成基础设施，不是运行安装器或新编译完整候选。
+- **保留的源码/runner 历史**：repo TEMP 失败见 `artifacts/source-regression-20261130-test-agent-01/summary.json`；二进制日志流错误见 `artifacts/source-regression-python-external-20261130-01/outcome.md`；中间绿色但来源漂移的窗口见 `artifacts/source-regression-20261201-test-agent-01/outcome.md`。现代迁移实现/构建及初始定向结果见 `artifacts/picker-modern-migration-20261130-01/summary.json` 和 `tests-attempt-02/results/picker-policy.trx`；这些旧档案不更新为后续代码的证据。
+- **C04/C10 原始依据**：C04 为 `artifacts/ai-v040-settings-fix-20261130-01/final-runtime-and-integrity-summary.json`，source snapshot SHA-256 `5e12b9bd9793a33e227665a3023a8c4918c5f5c5f94a7c0d2edc274033508a22`，`dirty=true`、`snapshotCommitted=false`；SettingsRestart 限定见同目录 `SettingsRestart-screenshot-driver-proof.json`，不改其 BUILD-INFO 的 `not-asserted` / `skipped` 标记。C10 见 `artifacts/ai-v040-candidate-20261130-10/HANDOFF.md`、`ui/settings/suite-gate.json`、`worker-gate.json`；离线预检见 `artifacts/ai-v040-candidate-20261130-10-preflight-reviewed/preflight-summary.json`。HTTP 0、零残留或剪贴板/环境恢复不把 app force 改成生命周期通过。
+- **C05–09 定位**：C05 / C06 分别见 `artifacts/ai-v040-settings-fix-20261130-01/candidate-05-build/diagnosis-readonly-01/diagnosis.md`、`candidate-06-build/picker-field-readonly-analysis.md`；C07 为 `artifacts/ai-v040-candidate-20261130-07-failure-evidence/failure-summary.json`；C08 为 `artifacts/ai-v040-candidate08-picker-readonly-handoff-20261130-01/handoff.md`；C09 为 `artifacts/ai-v040-candidate-20261130-09/HANDOFF.md`。旧证据原样保留，不按新状态回写。
+
+这些门禁是工程事实，不解释成撤销已有用户授权，也不是发布承诺。installer/portable 的接受/拒绝、查看器/应用启动与最终归档实物仍须实际验证；合成编译、静态检查、材料收齐或源码绿色均不能替代。其他产品用法与隐私边界见 [AI 助手说明](ai-assistant.md#verification)。
 
 ## v0.2.0 增量交付（2026-11-28）
 
@@ -222,10 +303,10 @@ worker 回收、退出码 0）。本轮没有重新执行真实微信连接。
 ## 4. 安全与隐私实现
 
 - **原始数据库只读**：不写回微信数据库；不使用微信的发送接口。
-- **密钥内存隔离**：只在 worker 进程内使用；不通过协议/argv/env/日志/磁盘传递。
+- **微信数据库密钥内存隔离**：只在 worker 进程内使用；不通过协议/argv/env/日志/磁盘传递。此项不指 AI 服务 API Key；后者属于 Native 独立配置，默认内存、显式保存时按设计使用 DPAPI，见 [AI 隐私边界](ai-assistant.md#privacy)。
 - **私有临时根**：`%LOCALAPPDATA%\WechatMemoryNative\worker-temp`；每个 worker 使用独立根目录，正常关闭/超时/强杀后由桌面端删除；崩溃遗留由下一个 worker 启动时按锁文件清理，锁文件同时防止多实例误删活跃缓存。使用期间存在解密后的本地明文数据库/图片/PDF 中间页，这是功能必需风险。
 - **最小化日志**：固定事件名与错误码；不写路径、账户、消息、发送者、stderr 正文。
-- **无上传/遥测/远程 AI**：应用运行时不联网。唯一网络行为是用户在“语音”页明确同意后下载 faster-whisper 模型。
+- **网络边界（随 AI 分支修订）**：应用无遥测，核心浏览/搜索/导出不自动上传聊天；语音模型下载需单独同意。AI 分支另约定 Native 仅在用户主动测试连接（固定合成文本）或确认范围后访问配置服务，worker 的 AI 范围/引用命令仍不联网、不持有 API Key。因此不能沿用“应用绝不联网/不调用远程 AI”的绝对表述。此处更新隐私边界，不追认本报告早期测试已验证 AI；实际状态见 [AI 验证记录](ai-assistant.md#verification)。
 - **发布版不含演示数据**：`--demo` 只供自动化测试从仓库外部 fixture 启动，产品界面没有演示入口。
 - **投递边界**：只写用户选择的文件夹或 Obsidian 仓库；不自动执行剪贴板/Agent。
 - **进程边界**：只启动/终止自己的 worker；超时只终止 worker 本身，不终止其启动的微信。连接微信时按上游实现关闭并重启微信，这是用户确认后的行为。
@@ -239,9 +320,9 @@ worker 回收、退出码 0）。本轮没有重新执行真实微信连接。
 - **自动更新**：需要更新服务器、签名与发布通道，未实现。
 - **崩溃上报/遥测**：按隐私要求默认不实现。
 
-### 对外分发评估（当前结论）
+### 对外分发评估（2026-11-27 历史结论）
 
-当前构建适合**本机自用或懂技术的试用者**，不适合直接交给普通用户：
+当时构建适合**本机自用或懂技术的试用者**，不适合直接交给普通用户；这不是当前 v0.4.0 的发布批准：
 
 - 未签名；安装器是当前用户级，SmartScreen/杀毒软件可能拦截，Frida 组件尤其容易被拦截。
 - 真实连接需要用户在微信窗口完成扫码/手机确认；无人值守测试已复现失败，不能承诺“一键连接”。
@@ -266,6 +347,34 @@ worker 回收、退出码 0）。本轮没有重新执行真实微信连接。
 - **连接后切换图片/语音的重连提示**：有 `ConnectionMedia` 单元测试；未在真实微信上执行。
 - **PDF 500 页上限的内存收益**：有导出器测试；未在 501 条真实规模下测量 RSS。
 - **长时间运行/大规模导出/fuzz/正式安全审计**：未做。
+
+### 历史 AI 生命周期基线（2026-11-29；不是当前 v0.4.0 回归结果）
+
+当时记录了 AI 助手闭环：明确范围 → 本地完整准备与预览 → 用户确认后外发 → OpenAI-compatible Chat Completions 或 Anthropic 原生 Messages → 引用核对 → 复制/Markdown 保存。范围、rowToken、scope hash、覆盖账本、取消、配置/来源失效和安全错误采用独立 AI wire v1；Python worker 不持有 API Key、不调用模型，模型 HTTP 由 Native 独立执行。当前版本新增的 Responses、请求头、模型目录等说明见 [AI 助手说明](ai-assistant.md)，不以本节旧证据替代本轮验收。
+
+下表和下方结果是合成验证历史，均不读取真实聊天、不调用真实服务。最终独立核查发现的“Dispatcher 断连回调延迟仍可能继续外发”和“已知失效范围仍被复用”当时已修复：确认/每次请求实时核对同一 worker 实例，失效/过期错误贯穿证据与引用核验并撤销缓存。历史 Native 报告位于 `artifacts/ai-lifecycle-validation-native/ai-lifecycle-native.trx`，当时 Build 为 0 warnings / 0 errors。旧 473 项基线中的 AI ViewModel 实际为 21 项，更正先前 20 项记载。下列新包 Core/Edges/Guards/Selection 的通过结果属于该历史生命周期修复，不表示含当前候选的新版已验收。
+
+| 层级 | 结果 |
+|---|---|
+| Python 全量 | 425 passed / 0 failed / 0 skipped |
+| Native 全量（生命周期修复后） | 487 passed / 0 failed / 0 skipped |
+| Provider / settings | 116 passed |
+| Workflow | 68 passed |
+| Scope contract | 16 passed |
+| AI ViewModel | 33 passed |
+| 实际 worker-to-Native cross-wire | 3 passed（demo / offline / 合成 wechat4；计入 Native 全量） |
+| fake server/infrastructure | 8 passed |
+| Debug/source-worker WinUI（修复前历史） | Core 6/6 cells；Edges 6/6 cells（当时三模式子集）；Selection 4/4 checks；不追认为修复后源码 worker 全矩阵 |
+| 新 packaged worker smoke | 15/15 stages passed，`packagedPassed=true`；1101 条范围消息、1105 个分片、52 RPC、自然退出、无 forced cleanup |
+| 修复后 packaged Native UI/provider | 新 DLL + 真正 packaged worker、无源码回退；Core 6/6 cells、7/7 checks；Edges 10/10 cells；Guards 11/11 checks；Selection 5/5 checks。双协议三任务、授权失效、26-request 计划首段取消、跨 21 页选择、原导出独立性、自然退出通过 |
+
+证据路径：
+
+- 修复前 source-worker Core 与修复后 packaged Core / Edges / Guards / Selection 的报告保存在当时的本机临时目录；汇总和追溯说明见 `artifacts/ai-ui-acceptance-handoff.md`、`artifacts/ai-lifecycle-handoff.md`。
+- 新 packaged worker：`artifacts/ai-smoke-publish-lifecycle-20261129-01/ai-worker-smoke/report.json`。
+- 详细边界及新 binary hash：`docs/ai-assistant.md`、`artifacts/ai-lifecycle-handoff.md`、`artifacts/ai-python-handoff.md`、`artifacts/ai-packaging-handoff.md`、`artifacts/ai-ui-acceptance-handoff.md`
+
+上述结果是合成/本机验收，不是正式发布声明。Windows DPAPI 已用合成密钥实际调用并验证往返保护/篡改拒绝；这不等于真实用户凭据或跨用户/跨机器迁移验收。真实模型/API、收费服务、真实聊天上传、真实微信兼容性、真实凭据的 DPAPI 使用及迁移、mutable live database tamper、source Guards / Anthropic Selection 专项等未跑组合、干净机器/安装器/签名、真实中文 IME、Narrator、完整 DPI/主题/无障碍矩阵仍未验证。此历史候选的 Windows SDK 发布包许可证据与当前工程收集状态已由 2026-11-30 的官方 REDIST / 精确 NuGet 核验补充：NET.Ref 包文件存在官方未修改再分发依据；但官方 SDK RTF 仍要求分发方及外部终端用户接受至少同等保护条款，并对 setup 中的可分发代码施加未修改且仅作为 setup 一部分的条件。历史安装器没有 License 页面；便携包与未来安装器仍待落实明确的接受机制。该更新只关闭工程来源/再分发依据的证据缺口，不构成法律意见或整体发布批准；完整条件见 `THIRD_PARTY_NOTICES.md` 第 13 节。未经另外授权不执行真实服务、真实微信、commit、push 或发布。
 
 ## 6. 环境限制说明
 

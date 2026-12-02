@@ -34,7 +34,8 @@ public sealed record ChatMessage(
     public bool HasAttachment => !string.IsNullOrWhiteSpace(AttachmentPath) && File.Exists(AttachmentPath);
     public bool HasTranscript => !string.IsNullOrWhiteSpace(Transcript);
     public string AttachmentLabel => HasAttachment ? "打开已恢复图片" : "";
-    public string FocusLabel => IsContextFocus ? "搜索命中" : "";
+    [JsonIgnore] public string ContextFocusName { get; init; } = "搜索命中";
+    public string FocusLabel => IsContextFocus ? ContextFocusName : "";
 }
 
 public sealed record ConversationResult(List<Conversation> Items, string? SourceSessionId = null);

@@ -24,3 +24,8 @@ TestResults/
 exports/
 logs/
 local.settings.json
+# Keep real AI credentials private at any directory depth.
+# Do not ignore fixture or sample JSON contracts globally.
+**/.env.*
+**/settings/ai-settings.json
+**/settings/ai-keys-*.bin

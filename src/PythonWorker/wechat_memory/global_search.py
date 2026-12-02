@@ -63,6 +63,9 @@ class SearchDocument:
     # metadata) while its wire display is a safe placeholder. This predicate-
     # only value is never retained in A hits or keyword display snapshots.
     keyword_content: str | None = None
+    # Optional pure row identity computed during the original projection, not
+    # by reopening/redecoding a cached keyword page on every continuation.
+    row_identity: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,6 +120,7 @@ class KeywordPageEntry:
     sort_key: tuple[Any, ...]
     locator: Any
     fingerprint: str
+    row_identity: Any = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +180,17 @@ def content_fingerprint(*values: Any) -> str:
         digest.update(len(payload).to_bytes(8, "big"))
         digest.update(payload)
     return digest.hexdigest()
+
+
+def verify_document_identity(expected: Any, actual: SearchDocument) -> SearchDocument:
+    """Shared physical identity check, after the caller's membership check.
+
+    Search hits and AI row identities use this primitive. It does not create a
+    search session or grant membership in either caller's result set.
+    """
+    if actual.fingerprint != expected.fingerprint or actual.sort_key != expected.sort_key:
+        raise SearchError("CONTEXT_TARGET_CHANGED", "原消息内容或身份已变化，请重新读取。")
+    return actual
 
 
 def _criteria_fingerprint(criteria: KeywordSearchCriteria) -> str:
@@ -498,6 +513,7 @@ def _copy_keyword_entry(document: SearchDocument) -> KeywordPageEntry:
         return KeywordPageEntry(
             copy.deepcopy(document.conversation), copy.deepcopy(document.message),
             tuple(document.sort_key), copy.deepcopy(document.locator), str(document.fingerprint),
+            copy.deepcopy(document.row_identity),
         )
     except Exception as error:
         raise SearchError("INVALID_SEARCH_DOCUMENT", "关键词搜索结果无法建立稳定快照。") from error
@@ -510,6 +526,7 @@ def _keyword_entry_cache_bytes(entry: KeywordPageEntry) -> int:
             + encoded_size(entry.sort_key)
             + len(repr(entry.locator).encode("utf-8", errors="replace"))
             + len(entry.fingerprint.encode("utf-8", errors="replace"))
+            + len(repr(entry.row_identity).encode("utf-8", errors="replace"))
         )
     except (TypeError, ValueError, OverflowError, RecursionError):
         raise SearchError("INVALID_SEARCH_DOCUMENT", "关键词搜索结果包含不受支持的展示数据。") from None
@@ -558,7 +575,8 @@ def scan_keyword_documents(
                 if not _keyword_matches(document.message, needle, document.keyword_content):
                     continue
                 borrowed = KeywordPageEntry(document.conversation, document.message,
-                                            document.sort_key, document.locator, document.fingerprint)
+                                            document.sort_key, document.locator, document.fingerprint,
+                                            document.row_identity)
                 entry_bytes = _keyword_entry_cache_bytes(borrowed)
                 reservation.resize(_SESSION_OVERHEAD_BYTES + retained_bytes + entry_bytes)
                 entries.append(_copy_keyword_entry(document))
@@ -710,7 +728,7 @@ class KeywordPageCache:
     def cursor_page(
         self, page_session_id: str, source: str, source_session_id: str,
         generations: Any, criteria: KeywordSearchCriteria, *, cursor: str | None = None,
-        limit: int = 50,
+        limit: int = 50, row_entries: list | None = None,
     ) -> dict[str, Any]:
         """B2-shaped cursors over the completed B3 snapshot, with no source I/O.
 
@@ -773,6 +791,8 @@ class KeywordPageCache:
         )
         if not response_fits(result):
             raise SearchError("RESPONSE_LIMIT_EXCEEDED", "关键词分页响应超过安全上限。")
+        if row_entries is not None:
+            row_entries.extend(selected)
         return result
 
 

@@ -1,0 +1,18 @@
+{
+  "package": "OpenAI/2.15.0",
+  "repositoryCommit": "df2ac26b0f466aa022d5418833cdf70d86cfd40a",
+  "files": [
+    {
+      "file": "LICENSES/nuget/openai/2.15.0/openai.nuspec",
+      "source": ".tools/packages/openai/2.15.0/openai.nuspec",
+      "bytes": 1889,
+      "sha256": "f17fdef592875e9c1bbd58ce7a928a82995f6cfe7dcc83434a8c9af661851967"
+    },
+    {
+      "file": "LICENSES/nuget/openai/2.15.0/LICENSE-upstream.txt",
+      "source": "https://raw.githubusercontent.com/openai/openai-dotnet/df2ac26b0f466aa022d5418833cdf70d86cfd40a/LICENSE",
+      "bytes": 1095,
+      "sha256": "5b1ac9960dc46756e316a2962c77fb8cbdee8fa87c9ab1825671235fac6a1f96"
+    }
+  ]
+}

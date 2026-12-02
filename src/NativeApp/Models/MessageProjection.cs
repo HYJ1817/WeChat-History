@@ -17,6 +17,19 @@ public record MessageProjection
     [JsonPropertyName("parseStatus")] public string? ParseStatus { get; init; }
     [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonPropertyName("omittedCount")] public int? OmittedCount { get; init; }
+    [JsonPropertyName("rowToken")] public string? RowToken { get; init; }
+
+    public MessageProjection() { }
+
+    // A presentation clone is not the worker-issued physical row identity. Only
+    // parsing a normal preview may explicitly attach its opaque token again.
+    protected MessageProjection(MessageProjection other)
+    {
+        DisplayKind = other.DisplayKind; ReplyTo = other.ReplyTo;
+        QuoteSummary = other.QuoteSummary; QuoteSender = other.QuoteSender;
+        ForwardItems = other.ForwardItems; ParseStatus = other.ParseStatus;
+        Truncated = other.Truncated; OmittedCount = other.OmittedCount;
+    }
 
     public static string KindLabelFor(string? displayKind, string kind) => displayKind switch
     {

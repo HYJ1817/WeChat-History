@@ -1,0 +1,6 @@
+Bundled binary: ffmpeg 9.0.2-essentials_build-www.gyan.dev
+License: GPL-3.0-or-later (binary -L output attached).
+Build distributor and source information: https://www.gyan.dev/ffmpeg/builds/
+FFmpeg project source: https://ffmpeg.org/download.html
+GPLv3 text: https://github.com/FFmpeg/FFmpeg/blob/master/COPYING.GPLv3
+A formal legal review of redistribution/source obligations has not been performed.

@@ -1,0 +1,18 @@
+{
+  "package": "System.ClientModel/1.16.0",
+  "repositoryCommit": "dcd5b3aadd7fe3ebc73a22408cb514bd18ec3e6f",
+  "files": [
+    {
+      "file": "LICENSES/nuget/system.clientmodel/1.16.0/system.clientmodel.nuspec",
+      "source": ".tools/packages/system.clientmodel/1.16.0/system.clientmodel.nuspec",
+      "bytes": 4037,
+      "sha256": "47d0681f5b0240516beff6162daa4ee1a2cfc975b9e290007179e07fdde98fd2"
+    },
+    {
+      "file": "LICENSES/nuget/system.clientmodel/1.16.0/LICENSE-upstream.txt",
+      "source": "https://raw.githubusercontent.com/Azure/azure-sdk-for-net/dcd5b3aadd7fe3ebc73a22408cb514bd18ec3e6f/LICENSE.txt",
+      "bytes": 1076,
+      "sha256": "9b45236978bb5cd5de992021769e1eeaa79f0116d3b02cf8ba065a1ed603d5fa"
+    }
+  ]
+}

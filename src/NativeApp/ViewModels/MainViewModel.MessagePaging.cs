@@ -92,7 +92,7 @@ public partial class MainViewModel
         string reason = query is not null ? "关键词浏览暂用兼容分页（首次及续页可能较慢）" :
             _legacyPagingConversations.TryGetValue(conversationId, out var notice) ? notice :
             "当前工作进程未提供稳定游标分页";
-        return $"{reason}；使用原有加载更多，尚未启用有限页窗口。导出/任务仍读取完整筛选范围。";
+        return $"{reason}；使用原有加载更多。导出和任务仍读取完整筛选范围。";
     }
 
     private async Task<bool> TryFetchKeywordFirstAsync(WorkerClient worker, Conversation conversation,
@@ -117,6 +117,7 @@ public partial class MainViewModel
         if (SourceSessionId != session) throw new WorkerException("SOURCE_CHANGED", "数据源已变化，未应用过期的消息页。");
         CommitMessageSelection(conversation, commitSelection);
         _applied = range;
+        _aiAppliedQuery = query;
         _messageConversationId = conversation.Id;
         _nextOffset = null;
         FiltersDirty = false;
@@ -148,6 +149,7 @@ public partial class MainViewModel
         if (SourceSessionId != session) throw new WorkerException("SOURCE_CHANGED", "数据源已变化，未应用过期的消息页。");
         CommitMessageSelection(conversation, commitSelection);
         _applied = range;
+        _aiAppliedQuery = query;
         _messageConversationId = conversation.Id;
         _nextOffset = null;
         FiltersDirty = false;
@@ -188,12 +190,12 @@ public partial class MainViewModel
         _messagePagingInvalidation = "";
         long candidateCount = candidate.First.CandidateCount ?? candidate.Total;
         _messagePagingNotice = candidate.First.IsKeyword
-            ? $"关键词快照 · 匹配 {candidate.Total:N0} 条 / 候选 {candidateCount:N0} 条 · 最多保留 {MessagePagingWorkflow.MaxVisiblePages} 页 / {MessagePagingWorkflow.MaxDisplayBytes / (1024 * 1024)} MiB 展示内容。导出/任务仍读取完整筛选范围。"
-            : $"稳定游标 · 最多保留 {MessagePagingWorkflow.MaxVisiblePages} 页 / {MessagePagingWorkflow.MaxDisplayBytes / (1024 * 1024)} MiB 展示内容，超出时释放另一端。导出/任务不受预览窗口限制。";
+            ? $"关键词快照 · 匹配 {candidate.Total:N0} 条 / 候选 {candidateCount:N0} 条。预览分批显示；导出和任务仍读取完整筛选范围。"
+            : "预览分批显示；导出和任务仍读取完整筛选范围。";
         Messages.Clear();
         foreach (var item in candidate.Items) Messages.Add(item);
         MessageSummary = candidate.Total == 0 ? "此会话在所选条件下没有消息。" :
-            $"当前显示第 {candidate.First.StartIndex + 1:N0}–{candidate.Last.EndIndex:N0} / {candidate.Total:N0} 条 · {candidate.Pages.Count} 页窗口";
+            $"当前显示第 {candidate.First.StartIndex + 1:N0}–{candidate.Last.EndIndex:N0} / {candidate.Total:N0} 条";
     }
 
     private void EnsureMessageRequestCurrent(WorkerClient worker, Conversation conversation, DateRange range,

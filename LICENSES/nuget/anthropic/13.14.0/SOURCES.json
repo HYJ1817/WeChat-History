@@ -1,0 +1,24 @@
+{
+  "package": "Anthropic/13.14.0",
+  "repositoryCommit": "57449956808aa6528f901d12312758426b2b0cee",
+  "files": [
+    {
+      "file": "LICENSES/nuget/anthropic/13.14.0/anthropic.nuspec",
+      "source": ".tools/packages/anthropic/13.14.0/anthropic.nuspec",
+      "bytes": 2238,
+      "sha256": "9f7d8308cd2aed714b933fb8b9c3424aaed4b56d295356abc3395afc82b76811"
+    },
+    {
+      "file": "LICENSES/nuget/anthropic/13.14.0/LICENSE",
+      "source": ".tools/packages/anthropic/13.14.0/LICENSE",
+      "bytes": 11345,
+      "sha256": "7fc343be7ec189b803c1872267cbaf0381b12ffdb22d972b8ea7b21b262ba563"
+    },
+    {
+      "file": "LICENSES/nuget/anthropic/13.14.0/LICENSE-MIT",
+      "source": ".tools/packages/anthropic/13.14.0/LICENSE-MIT",
+      "bytes": 1441,
+      "sha256": "b96c2d2c933003d118fd2d0796e24cd1ba5fc116d238fad56c95f7df6073eecd"
+    }
+  ]
+}

@@ -1,0 +1,24 @@
+{
+  "package": "Microsoft.Extensions.AI.Abstractions/10.5.1",
+  "repositoryCommit": "2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d",
+  "files": [
+    {
+      "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/microsoft.extensions.ai.abstractions.nuspec",
+      "source": ".tools/packages/microsoft.extensions.ai.abstractions/10.5.1/microsoft.extensions.ai.abstractions.nuspec",
+      "bytes": 1827,
+      "sha256": "ab0e5efeb6af7e53ad09006f0735150831fc050c6fd65e1bf9d1960cdd7deeb2"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/LICENSE-upstream.txt",
+      "source": "https://raw.githubusercontent.com/dotnet/extensions/2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d/LICENSE",
+      "bytes": 1121,
+      "sha256": "47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275"
+    },
+    {
+      "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/THIRD-PARTY-NOTICES-upstream.TXT",
+      "source": "https://raw.githubusercontent.com/dotnet/extensions/2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d/THIRD-PARTY-NOTICES.TXT",
+      "bytes": 354,
+      "sha256": "07f3e74329ed32ac9229a75ae994b98b30aadb1d9947eee926eed3d3fc4cf0c6"
+    }
+  ]
+}

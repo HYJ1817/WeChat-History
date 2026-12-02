@@ -23,7 +23,7 @@ import tempfile
 import threading
 import time
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Iterable
@@ -64,8 +64,10 @@ from .appmsg_parser import (
 )
 from .global_search import (
     MAX_SCAN_ROWS, SOFT_DEADLINE_SECONDS, SearchDocument, SearchError, SearchHit,
-    bounded_context, content_fingerprint,
+    bounded_context, content_fingerprint, verify_document_identity,
 )
+from .ai_scopes import (AiReadBatch, AiReadPlan, AiScopeError, RowIdentity, RowReference,
+                        estimate_document_bytes)
 from .message_reader import (
     MAX_RAW_MESSAGE_BYTES, MessageReadError, SQLiteShardReader, TableSchema,
     epoch_microseconds, legacy_timestamp_seconds,
@@ -186,6 +188,7 @@ class Page:
     total: int
     next_offset: int | None
     projections: tuple[AppMessageProjection | None, ...] = ()
+    row_references: tuple[RowReference | None, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,10 +250,11 @@ class _LivePageProvider:
 
 @dataclass(frozen=True, slots=True)
 class _ProjectedMessage:
-    """Transport a parser projection beside, never inside, the vendor model."""
+    """Transport parser/identity sidecars, never modifying the vendor model."""
 
     message: Message
-    projection: AppMessageProjection
+    projection: AppMessageProjection | None
+    row_reference: RowReference | None = None
 
     def __getattr__(self, name: str):
         # Keep source-level cursor callers compatible with Message field access.
@@ -265,6 +269,7 @@ class _Row:
     parse_status: str = "ok"
     content_truncated: bool = False
     projection: AppMessageProjection | None = None
+    row_identity: RowIdentity | None = None
 
 
 @dataclass(slots=True)
@@ -282,6 +287,110 @@ class _LiveLocator:
     physical_rowid: int
     precise_timestamp: int
     projection_slot: _ProjectionSlot | None = None
+
+
+class LiveAiSource:
+    """Short-lived read transactions over a fixed, whole-conversation version set."""
+
+    def __init__(self, source) -> None:
+        self.source = source
+        self.generation = source._page_generation
+
+    @staticmethod
+    def version_key(version):
+        return tuple(sorted((relative, snapshot.generation, snapshot.signature)
+                            for relative, snapshot in version.items()))
+
+    def prepare(self, conversation_id, lower, upper, *, selection=False):
+        source = self.source
+        source._require_connected()
+        conversation = source._conversations_by_id(conversation_id)
+        # Match search's ownership checks, without manufacturing a searchId.
+        source._search_locations()  # Verify ownership across ALL conversations.
+        locations = sorted(source._unique_locations(conversation_id),
+                           key=lambda item: (item[0].casefold(), item[1].casefold()))
+        if not locations:
+            raise AiScopeError("AI_SCOPE_READ_FAILED", "此会话没有可完整读取的消息表。")
+        snapshots, cursor_locations, total = source._prepare_cursor_locations(locations, lower, upper)
+        state = _LiveCursorState(conversation_id, lower, upper, "asc", snapshots, cursor_locations)
+        return AiReadPlan({"id": conversation.id, "title": conversation.name, "kind": conversation.kind.value},
+                          snapshots, state, total)
+
+    def validate(self, plan):
+        if self.source._page_generation != self.generation:
+            raise AiScopeError("AI_SCOPE_STALE", "AI 来源实例已失效，请重新准备。")
+        actual = {(relative.casefold(), table.casefold())
+                  for relative, table in self.source._unique_locations(plan.conversation["id"])}
+        expected = {location.location_key for location in plan.state.locations}
+        if actual != expected:
+            raise AiScopeError("AI_SCOPE_STALE", "AI 消息分片集合已变化，请重新准备。")
+        self.source._validate_cursor_generations(plan.version)
+
+    def read_batch(self, plan, boundary, limit, *, check_budget):
+        source, state = self.source, plan.state
+        self.validate(plan)
+        deadline = time.monotonic() + SOFT_DEADLINE_SECONDS
+        with ExitStack() as stack:
+            readers = {relative: stack.enter_context(SQLiteShardReader(snapshot.path, deadline=deadline))
+                       for relative, snapshot in plan.version.items()}
+            selected = []
+            for location in state.locations:
+                raw_location = (location.relative_path, location.table)
+                relation = 0 if boundary is None else ((raw_location > boundary[1:3]) -
+                                                       (raw_location < boundary[1:3]))
+                rows = list(readers[location.relative_path].iter_keyset_rows(
+                    location.table, location.schema, state.start_epoch, state.end_epoch_exclusive,
+                    boundary_time_us=boundary[0] if boundary else None,
+                    boundary_rowid=boundary[3] if boundary else None,
+                    location_relation=relation, key_relation="gt", reverse=False, limit=limit + 1))
+                stream = [((epoch_microseconds(row["create_time"]), location.relative_path,
+                            location.table, int(row["physical_rowid"])), location, int(row["physical_rowid"]))
+                          for row in rows]
+                # Keep only the global bounded prefix, not limit*shards rows.
+                check_budget((len(selected) + len(stream) + len(rows)) * 2048)
+                selected = list(heapq.merge(selected, stream, key=lambda item: item[0]))[:limit + 1]
+            metadata_bytes = len(selected) * 2048
+            documents, batch_bytes = [], 0
+            conversation = source._conversations_by_id(state.conversation_id)
+            own_ids = {relative: reader.own_sender_id(source._own_wxid) for relative, reader in readers.items()}
+            for key, location, rowid in selected[:limit]:
+                row = next(readers[location.relative_path].iter_rows(
+                    location.table, location.schema, None, None, precise=True, physical_rowid=rowid), None)
+                if row is None or epoch_microseconds(row["create_time"]) != key[0]:
+                    raise AiScopeError("AI_SCOPE_STALE", "AI 消息物理位置已变化。")
+                document = source._search_document(conversation, location.relative_path,
+                    location.table, row, own_ids[location.relative_path])
+                batch_bytes += estimate_document_bytes(document)
+                check_budget(batch_bytes + metadata_bytes)
+                documents.append(document)
+        self.validate(plan)
+        return AiReadBatch(tuple(documents), selected[min(limit, len(selected)) - 1][0] if selected else boundary,
+                           len(selected) <= limit)
+
+    def read_identity(self, plan, identity):
+        self.validate(plan)
+        locator = identity.locator
+        if not isinstance(locator, _LiveLocator) or locator.conversation_id != plan.conversation["id"]:
+            raise AiScopeError("AI_INVALID_REFERENCE", "AI 消息引用不属于当前会话。")
+        location = next((item for item in plan.state.locations
+                         if item.relative_path == locator.relative_path and item.table == locator.table), None)
+        if location is None:
+            raise AiScopeError("AI_SCOPE_STALE", "AI 消息分片已变化。")
+        with SQLiteShardReader(plan.version[locator.relative_path].path,
+                               deadline=time.monotonic() + SOFT_DEADLINE_SECONDS) as reader:
+            row = next(reader.iter_rows(locator.table, location.schema, None, None,
+                                       precise=True, physical_rowid=locator.physical_rowid), None)
+            if row is None:
+                raise AiScopeError("AI_SCOPE_STALE", "AI 引用的原消息已消失。")
+            document = self.source._search_document(self.source._conversations_by_id(locator.conversation_id),
+                locator.relative_path, locator.table, row, reader.own_sender_id(self.source._own_wxid))
+            verify_document_identity(identity, document)
+        self.validate(plan)
+        return document
+
+    def context(self, plan, identity, before, after):
+        # AI scope membership has already been checked by AiScopeManager.
+        return self.source.get_verified_context(identity, plan.version, before, after)
 
 
 def _token(account: WeChat4Account) -> str:
@@ -689,22 +798,33 @@ class WeChat4Source:
         offset: int,
         limit: int,
         order: str = "asc",
+        row_refs: bool = False,
     ) -> Page:
         self._require_connected()
         # Keyword matching keeps the legacy media/transcript projection. A
         # SQL LIKE shortcut would change its match set and is not used.
         shard_paths: dict[str, Path] = {}
+        versions = None
+        if row_refs and callable(getattr(self._databases, "get_snapshot", None)) and callable(
+                getattr(self._databases, "is_snapshot_current", None)):
+            versions = {relative: self._databases.get_snapshot(relative)
+                        for relative, _ in self._unique_locations(conversation_id)}
+            shard_paths.update((relative, snapshot.path) for relative, snapshot in versions.items())
+        page = None
         if not query:
             page = self._get_messages_unfiltered_page(
-                conversation_id, start_epoch, end_epoch_exclusive, offset, limit, order, shard_paths
+                conversation_id, start_epoch, end_epoch_exclusive, offset, limit, order, shard_paths,
+                _row_versions=versions,
             )
-            if page is not None:
-                return page
-        return self._get_messages_legacy(
-            conversation_id, start_epoch=start_epoch,
-            end_epoch_exclusive=end_epoch_exclusive, query=query,
-            offset=offset, limit=limit, order=order, _shard_paths=shard_paths,
-        )
+        if page is None:
+            page = self._get_messages_legacy(
+                conversation_id, start_epoch=start_epoch,
+                end_epoch_exclusive=end_epoch_exclusive, query=query,
+                offset=offset, limit=limit, order=order, _shard_paths=shard_paths, _row_versions=versions,
+            )
+        if versions is not None:
+            self._validate_cursor_generations(versions)
+        return page
 
     def get_messages_page(
         self,
@@ -894,10 +1014,10 @@ class WeChat4Source:
                         self._conversations_by_id(state.conversation_id), row,
                         own_ids[location.relative_path], location.relative_path, precise=True,
                     )
-                    messages.append(
-                        _ProjectedMessage(projected.message, projected.projection)
-                        if projected.projection is not None else projected.message
-                    )
+                    identity = self._identity_from_projection(self._conversations_by_id(state.conversation_id),
+                        location.relative_path, location.table, row, projected)
+                    reference = RowReference(identity, state.snapshots) if identity is not None else None
+                    messages.append(_ProjectedMessage(projected.message, projected.projection, reference))
         except MessageReadError as error:
             raise self._cursor_read_failure(error) from None
         except SourceFailure:
@@ -949,6 +1069,7 @@ class WeChat4Source:
         limit: int,
         order: str = "asc",
         _shard_paths: dict[str, Path] | None = None,
+        _row_versions: dict | None = None,
     ) -> Page:
         self._require_connected()
         conversation = next((item for item in self._conversations if item.id == conversation_id), None)
@@ -965,7 +1086,7 @@ class WeChat4Source:
                     shard_paths[relative_path] = self._databases.get(relative_path)  # type: ignore[union-attr]
                 db_path = shard_paths[relative_path]
                 rows.extend(self._read_table(conversation, relative_path, table, db_path,
-                                             start_epoch, end_epoch_exclusive))
+                                             start_epoch, end_epoch_exclusive, row_refs=_row_versions is not None))
             except SourceError as error:
                 raise self._map_source_error(error, phase="query") from None
             except sqlite3.Error:
@@ -991,6 +1112,8 @@ class WeChat4Source:
             total=total,
             next_offset=next_offset if next_offset < total else None,
             projections=tuple(item.projection for item in page),
+            row_references=tuple(RowReference(item.row_identity, _row_versions)
+                                 if item.row_identity is not None else None for item in page),
         )
 
     def _unique_locations(self, conversation_id: str) -> list[tuple[str, str]]:
@@ -1007,6 +1130,7 @@ class WeChat4Source:
     def _get_messages_unfiltered_page(
         self, conversation_id: str, start: int | None, end: int | None,
         offset: int, limit: int, order: str, shard_paths: dict[str, Path],
+        _row_versions: dict | None = None,
     ) -> Page | None:
         conversation = next((item for item in self._conversations if item.id == conversation_id), None)
         if conversation is None:
@@ -1050,6 +1174,7 @@ class WeChat4Source:
                 candidates.sort(key=lambda candidate: candidate[0], reverse=order == "desc")
                 items = []
                 projections = []
+                references = []
                 own_ids = {relative: reader.own_sender_id(self._own_wxid) for relative, reader in shards.items()}
                 for _, relative, table, reader, schema, rowid in candidates[offset:offset + limit]:
                     row = next(reader.iter_rows(table, schema, None, None, physical_rowid=rowid), None)
@@ -1058,9 +1183,11 @@ class WeChat4Source:
                     projected = self._row_to_message(conversation, row, own_ids[relative], relative)
                     items.append(projected.message)
                     projections.append(projected.projection)
+                    identity = self._identity_from_projection(conversation, relative, table, row, projected) if _row_versions is not None else None
+                    references.append(RowReference(identity, _row_versions) if identity is not None else None)
                 next_offset = offset + len(items)
                 return Page(
-                    tuple(items), total, next_offset if next_offset < total else None, tuple(projections),
+                    tuple(items), total, next_offset if next_offset < total else None, tuple(projections), tuple(references),
                 )
         except MessageReadError as error:
             raise SourceFailure(error.code, error.message) from None
@@ -1075,6 +1202,7 @@ class WeChat4Source:
         db_path: Path,
         start_epoch: int | None,
         end_epoch_exclusive: int | None,
+        *, row_refs: bool = False,
     ) -> list[_Row]:
         try:
             with SQLiteShardReader(db_path) as reader:
@@ -1082,7 +1210,9 @@ class WeChat4Source:
                 own_sender_id = reader.own_sender_id(self._own_wxid)
                 result: list[_Row] = []
                 for row in reader.iter_rows(table, schema, start_epoch, end_epoch_exclusive):
-                    result.append(self._row_to_message(conversation, row, own_sender_id, relative_path))
+                    projected = self._row_to_message(conversation, row, own_sender_id, relative_path)
+                    identity = self._identity_from_projection(conversation, relative_path, table, row, projected) if row_refs and schema.rowid_column is not None else None
+                    result.append(replace(projected, row_identity=identity) if identity is not None else projected)
                     if len(result) > MAX_MESSAGES:
                         raise SourceFailure("RESULT_LIMIT_EXCEEDED", "所选范围内消息过多，请缩小日期范围。")
                 return result
@@ -1299,6 +1429,7 @@ class WeChat4Source:
                             ),
                             projected.parse_status, projected.content_truncated,
                             keyword_content=projected.message.content,
+                            row_identity=self._identity_from_projection(conversation, relative, table, row, projected),
                         )
             self.validate_keyword_generations(generations)
         except MessageReadError as error:
@@ -1371,12 +1502,7 @@ class WeChat4Source:
         stamp = epoch_microseconds(row["create_time"])
         rowid = int(row["physical_rowid"])
         key = (stamp, conversation.id, relative, table, rowid)
-        fingerprint = content_fingerprint(
-            *(row[name] for name in ("create_time", "local_id", "server_id", "local_type",
-                                    "real_sender_id", "content_compression", "message_content",
-                                    "packed_info_data", "sender_wxid")),
-            message["content"], message["sender"], message.get("replyTo"),
-        )
+        fingerprint = self._plain_row_fingerprint(row, message)
         return SearchDocument(
             {"id": conversation.id, "title": conversation.name, "kind": conversation.kind.value,
              "messageCount": 0, "countKnown": False},
@@ -1385,6 +1511,65 @@ class WeChat4Source:
                 _ProjectionSlot(projection_json) if projection_json is not None else None,
             ), fingerprint, projected.parse_status, projected.content_truncated,
         )
+
+    @staticmethod
+    def _plain_row_fingerprint(row, message) -> str:
+        return content_fingerprint(
+            *(row[name] for name in ("create_time", "local_id", "server_id", "local_type",
+                                    "real_sender_id", "content_compression", "message_content",
+                                    "packed_info_data", "sender_wxid")),
+            message["content"], message["sender"], message.get("replyTo"),
+        )
+
+    def _identity_from_projection(self, conversation, relative, table, row, projected):
+        """Reuse already-decoded canonical text; media enrichments aren't identity."""
+        message = projected.message
+        kind = int(row["local_type"] or 0) & 0xFFFF
+        pure_content = "[图片]" if kind == 3 else voice_placeholder(message.duration_ms, False) if kind == 34 else message.content
+        pure = {"content": pure_content, "sender": message.sender, "replyTo": message.reply_to}
+        stamp, rowid = epoch_microseconds(row["create_time"]), int(row["physical_rowid"])
+        return RowIdentity(conversation.id, _LiveLocator(conversation.id, relative, table, rowid, stamp),
+            self._plain_row_fingerprint(row, pure), (stamp, conversation.id, relative, table, rowid))
+
+    def preview_references(self, locators, versions):
+        self._validate_cursor_generations(versions)
+        references = []
+        with ExitStack() as stack:
+            readers, schemas, own_ids = {}, {}, {}
+            for locator in locators:
+                if not isinstance(locator, _LiveLocator) or locator.relative_path not in versions:
+                    raise SourceFailure("PAGE_SOURCE_CHANGED", "预览消息定位已失效。")
+                relative, table = locator.relative_path, locator.table
+                if relative not in readers:
+                    readers[relative] = stack.enter_context(SQLiteShardReader(versions[relative].path,
+                        deadline=time.monotonic() + SOFT_DEADLINE_SECONDS))
+                    own_ids[relative] = readers[relative].own_sender_id(self._own_wxid)
+                reader = readers[relative]
+                if (relative, table) not in schemas:
+                    schemas[(relative, table)] = reader.inspect_table(table, check_legacy_order=False,
+                                                                       verify_precise_order=True)
+                schema = schemas[(relative, table)]
+                if not schema.precise_cursor_supported:
+                    references.append(None)
+                    continue
+                row = next(reader.iter_rows(table, schema, None, None, precise=True,
+                                            physical_rowid=locator.physical_rowid), None)
+                if row is None or epoch_microseconds(row["create_time"]) != locator.precise_timestamp:
+                    raise SourceFailure("PAGE_SOURCE_CHANGED", "预览消息定位已变化。")
+                identity = self._preview_reference(self._conversations_by_id(locator.conversation_id),
+                    relative, table, row, own_ids[relative])
+                references.append(RowReference(identity, versions) if identity is not None else None)
+        self._validate_cursor_generations(versions)
+        return references
+
+    def _preview_reference(self, conversation, relative, table, row, own_sender_id):
+        # Preview may enrich media; row identity always binds the pure body.
+        # An unsupported pure row is not guessed from its public ID.
+        try:
+            document = self._search_document(conversation, relative, table, row, own_sender_id)
+            return RowIdentity.from_document(document)
+        except (SourceFailure, SearchError, ValueError, TypeError):
+            return None
 
     @staticmethod
     def _require_search_schema(schema) -> None:
@@ -1420,8 +1605,12 @@ class WeChat4Source:
             raise SourceFailure("SEARCH_SOURCE_UNREADABLE", "部分消息分片无法读取，搜索未完成。", True) from None
 
     def get_search_context(self, hit: SearchHit, generations: dict, before: int, after: int) -> dict:
+        # Search membership is checked by worker before this shared primitive.
+        return self.get_verified_context(hit, generations, before, after)
+
+    def get_verified_context(self, identity, generations: dict, before: int, after: int) -> dict:
         self.validate_search_generations(generations)
-        locator = hit.locator
+        locator = identity.locator
         if not isinstance(locator, _LiveLocator):
             raise SourceFailure("CONTEXT_TARGET_CHANGED", "搜索定位已失效，请重新搜索。")
         conversation = next((item for item in self._conversations if item.id == locator.conversation_id), None)
@@ -1452,8 +1641,7 @@ class WeChat4Source:
                 if row is None:
                     raise SourceFailure("CONTEXT_TARGET_CHANGED", "原消息已消失，请重新搜索。")
                 target = self._search_document(conversation, locator.relative_path, locator.table, row, own_ids[locator.relative_path])
-                if target.fingerprint != hit.fingerprint or target.sort_key != hit.sort_key:
-                    raise SourceFailure("CONTEXT_TARGET_CHANGED", "原消息内容或身份已变化，请重新搜索。")
+                verify_document_identity(identity, target)
                 # Only metadata is examined outside the chosen neighbours; no
                 # XML conversion or media work is done for the rest of the chat.
                 earlier, later = [], []
@@ -1466,12 +1654,12 @@ class WeChat4Source:
                         rowid = int(candidate["physical_rowid"])
                         key = (epoch_microseconds(candidate["create_time"]), conversation.id, relative, table, rowid)
                         entry = (key, relative, table, rowid)
-                        if key < hit.sort_key:
+                        if key < identity.sort_key:
                             earlier_count += 1
                             earlier.append(entry)
                             earlier.sort(reverse=True)
                             del earlier[before:]
-                        elif key > hit.sort_key:
+                        elif key > identity.sort_key:
                             later_count += 1
                             later.append(entry)
                             later.sort()
@@ -1489,7 +1677,7 @@ class WeChat4Source:
                                            earlier_count > len(earlier), later_count > len(later))
                 self.validate_search_generations(generations)
                 return response
-        except MessageReadError as error:
+        except (MessageReadError, SearchError) as error:
             raise SourceFailure(error.code, error.message) from None
         except sqlite3.Error:
             raise SourceFailure("CONTEXT_TARGET_CHANGED", "原消息位置已不可读取，请重新搜索。") from None

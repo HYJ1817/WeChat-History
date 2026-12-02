@@ -7,6 +7,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -90,7 +91,7 @@ def decode_wxgf_image(data: bytes, ffmpeg_path: str | Path | None = None) -> byt
     if not partitions:
         raise SourceError("No HEVC image partition was found in the WeChat WXGF file")
     offset, size = max(partitions, key=lambda item: item[1])
-    ffmpeg = str(ffmpeg_path) if ffmpeg_path else _find_ffmpeg()
+    ffmpeg = _require_ffmpeg_file(ffmpeg_path, "The explicit FFmpeg path") if ffmpeg_path is not None else _find_ffmpeg()
     if not ffmpeg:
         raise SourceError("WXGF original images require the bundled FFmpeg decoder")
     command = [
@@ -154,19 +155,53 @@ def _wxgf_partitions(data: bytes) -> list[tuple[int, int]]:
     return []
 
 
+def _require_ffmpeg_file(path: str | Path, source: str) -> str:
+    candidate = Path(path)
+    if not safe_is_file(candidate):
+        raise SourceError(f"{source} must point to an existing FFmpeg file")
+    return str(candidate)
+
+
+def _is_within(path: Path, directory: Path) -> bool:
+    try:
+        path.resolve().relative_to(directory)
+        return True
+    except ValueError:
+        return False
+    except OSError:
+        # Fail closed when a candidate cannot be resolved safely.
+        return True
+
+
 def _find_ffmpeg() -> str | None:
     configured = os.environ.get("FFMPEG_PATH")
-    if configured and safe_is_file(Path(configured)):
-        return configured
-    try:
-        import imageio_ffmpeg
+    if configured:
+        return _require_ffmpeg_file(configured, "FFMPEG_PATH")
 
-        bundled = imageio_ffmpeg.get_ffmpeg_exe()
-        if bundled and safe_is_file(Path(bundled)):
-            return bundled
-    except (ImportError, OSError, RuntimeError):
-        pass
-    return shutil.which("ffmpeg")
+    if getattr(sys, "frozen", False):
+        # In a frozen worker, trust only the sibling worker payload—not CWD or
+        # a globally installed executable which might differ across machines.
+        worker_dir = Path(sys.executable).resolve().parent
+        bundled = worker_dir / "ffmpeg" / "ffmpeg.exe"
+        return str(bundled) if safe_is_file(bundled) else None
+
+    # Source/dev fallback is deliberately PATH-only and excludes the current
+    # directory (including relative PATH entries that resolve beneath it).
+    try:
+        cwd = Path.cwd().resolve()
+        search_entries = []
+        for entry in os.get_exec_path():
+            if not entry:
+                continue
+            directory = Path(entry)
+            if not _is_within(directory, cwd):
+                search_entries.append(entry)
+        found = shutil.which("ffmpeg", path=os.pathsep.join(search_entries))
+        if found and safe_is_file(Path(found)) and not _is_within(Path(found), cwd):
+            return found
+    except OSError:
+        return None
+    return None
 
 
 class DecryptedImageCache:

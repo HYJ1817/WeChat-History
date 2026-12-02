@@ -1,6 +1,8 @@
 # 本地工作进程协议 v1
 
-应用只通过一个受控的本地子进程访问数据。通信是 stdin/stdout 的 UTF-8 JSON Lines：没有 HTTP、端口、socket 服务、遥测或远程 AI。请求串行执行；stdout 每行只有一个 JSON 对象；诊断只写 stderr，客户端不显示也不记录正文。
+原生应用通过受控的本地子进程访问聊天数据。下述 worker RPC 使用 stdin/stdout 的 UTF-8 JSON Lines，不提供 HTTP、监听端口或 socket 服务，也不通过该协议调用远程 AI；请求串行执行，stdout 每行只有一个 JSON 对象，诊断只写 stderr，客户端不显示也不记录正文。
+
+**网络边界**：本地协议不等于整款应用绝不联网。既有 `prepare_voice_model` 在用户明确同意后可下载语音模型；AI 功能的本地准备/分页/引用命令不联网、不持有 API Key，AI HTTP 由 Native 端在用户主动获取模型列表、测试连接或确认分析外发后独立执行，不进入 worker 串行请求链路。AI 的冻结 wire v1 见[下文](#ai-wire-v1)，用法、隐私及实际验证状态见 [AI 助手说明](ai-assistant.md)。
 
 ## 信封
 
@@ -63,7 +65,7 @@
 | `hello` | `{}` | `protocolVersion`, `capabilities`, `timezone`, `pageSizeLimit` |
 | `shutdown` | `{}` | `{shutdown:true}`；响应后退出，stdin EOF 也正常退出 |
 
-已发布 v1 基线的 `capabilities` 包含：`demo`, `wechat4`, `offline_json`, `accounts`, `message_search`, `message_pagination`, `markdown_export`, `json_export`, `pdf_export`, `png_pages`, `image_recovery`, `voice_transcribe`, `tasks`, `scenes`, `delivery`, `progress_events`。当前工作分支增加的能力及 `hello` 附加字段见下文；它们不因存在于分支而自动成为已发布能力。
+既有基础 `capabilities` 包含：`demo`, `wechat4`, `offline_json`, `accounts`, `message_search`, `message_pagination`, `markdown_export`, `json_export`, `pdf_export`, `png_pages`, `image_recovery`, `voice_transcribe`, `tasks`, `scenes`, `delivery`, `progress_events`。v0.3.0 发布源码（`254403b`）已经包含下文 A/B/C 的 `global_message_search`、`message_context` 和按来源支持的游标/关键词分页能力；不能把上面的基础列表误当作 v0.3.0 的完整能力列表。v0.4.0 继承 A/B/C 并新增 AI 本地范围能力；candidate11 验收状态见[验证记录](final-report.md#v040-validation)。
 
 ### 真实微信连接
 
@@ -178,9 +180,9 @@
 
 <a id="message-query-roadmap"></a>
 
-## A/B/C 增量契约（当前工作分支实现；尚未发布）
+## A/B/C：消息搜索、分页与规范正文（v0.3.0 已有；当前候选契约）
 
-> **发布状态**：上文是既有 v1 发布契约。本节描述当前工作分支已实现、但尚未发布的附加 worker 命令、字段、Native 预览工作流及 parser/export 接入。实现存在不等于已验证；具体自动化、构建和 UI 验收证据与未验证边界分列于本节末尾。协议仍使用 v1 JSON Lines 信封，不改变既有命令的原有字段语义；本分支功能尚未进入安装包或任何已发布版本。
+> **版本与验收状态（2026-12-02）**：v0.3.0 发布源码（`254403b`）已包含 A/B/C worker 命令、字段、Native 预览工作流与 parser/export 接入，不是 v0.4.0 首次新增。本节描述 v0.4.0 继承和维护的契约，仍使用 v1 JSON Lines 信封，不改变既有命令字段语义。candidate11 验收已完成：最终源码回归单一窗口（Native 733/733、Python 443/443、AI 基础设施 30/30、release tooling 73/74）、同一候选六套正式打包 UI 单一窗口全部通过、便携与安装器入口矩阵分别单一窗口通过。窗口计数、来源清单、逐候选历史与入口验收披露统一见[验证记录](final-report.md#v040-validation)。真实微信/真实 provider/干净机器/完整 DPI-主题/中文 IME/Narrator/代码签名仍未验证；本节末尾标注日期的自动化/benchmark 数字仍是历史结果，不是当前回归总数。
 
 ### 能力、来源与共同边界
 
@@ -211,7 +213,7 @@
 全局搜索和上下文使用规范正文纯投影；不恢复 live 图片/语音，不访问 live 转写缓存。离线 A 搜索可搜索导入的既有 `transcript` 字段；B3 保留既有单会话 sender/content/kind 谓词，transcript 只在既有内容投影（例如 live 已启用语音时的渲染内容）中影响匹配，不额外搜索隐藏元数据。B2 普通消息预览沿用其既有媒体显示语义。
 
 
-### A：全局搜索与命中上下文（当前分支已实现）
+### A：全局搜索与命中上下文（v0.4.0 候选实现）
 
 当前分支在 `hello.capabilities` 声明 `global_message_search`、`message_context`；命令为 `search_messages` 和 `get_message_context`。Native 工作流与三种来源的 worker JSON-lines 合成协议链路均有自动化测试。既有单会话浏览、搜索和导出仍保留。
 
@@ -246,7 +248,7 @@
 
 全局搜索/上下文只是预览，不会把上下文片段作为完整会话交给导出或任务。它不恢复 live 图片/语音、不访问 live 转写缓存；不支持完整跨会话导出、持久索引、已删除/孤立会话恢复、OCR 或任意 XML 子字段搜索。
 
-### B：分页与完整范围读取（当前分支已实现）
+### B：分页与完整范围读取（v0.4.0 候选实现）
 
 **B1：既有 offset 无关键词页优化**。live `get_messages` 在 `query` 为空时尝试安全的元数据快路径：同分片读事务中执行 COUNT；每张表最多读取 `offset + limit` 条候选元数据，再按兼容顺序合并，只有最终页转换正文/恢复媒体。它保留既有 total、offset、nextOffset 和 200,000 候选限制；不对每片独立套 OFFSET。旧 live 升序按 `(截断到秒的时间, local_id)` 稳定排序，平局保留位置枚举顺序和各表原读取顺序；降序反转整个序列，不等同于 `precise-v1`。只有行键、时间单位和旧排序比较器满足检查时才使用快路径；混合单位、精确原始时间/local_id 平局、无可用 rowid 等情形回退旧慢路径。查询仍可能让 SQLite 扫描或排序大量数据，深 offset 的开销随页深增长；这不是 keyset。
 
@@ -271,7 +273,7 @@ B3 响应字段为 `{pageSessionId,sourceSessionId,items,total,candidateCount,pr
 
 **Native 窗口与完整范围隔离**：Native 使用每页 50 条，最多保留 20 页且总展示预算最多 8 MiB；前后导航超过窗口时释放另一端。worker 线协议每页上限为 100。修改筛选后须重新应用/刷新首屏；Native 不对 worker 的 `precise-v1` 顺序重排，不按重复 ID 去重。兼容降级仅用于缺少能力或 `PAGE_UNSUPPORTED_SCHEMA`、`PAGE_SOURCE_UNVERIFIABLE`、`CAPABILITY_UNAVAILABLE`、`UNKNOWN_COMMAND`；预算、源变化、失效或响应校验错误不作为静默退回旧读取的理由。兼容路径继续使用原来的加载更多，性能和内存不具备有限窗口保证。普通导出、任务生成和语音仍从完整筛选范围读取，不沿 cursor 或 B3 展示缓存导出；旧普通消息读取/导出候选上限仍为 200,000，PDF 另限 20,000 条和 500 页。
 
-### C：规范正文、引用与转发（当前分支已实现）
+### C：规范正文、引用与转发（v0.4.0 候选实现）
 
 当前 `wechat_memory.appmsg_parser` 提供纯函数 `parse_appmsg`；对 live 微信消息类型 49 使用其 `canonical_text` 作为兼容的 `Message.content`，并将有界展示投影附加到普通预览、A 搜索/上下文、B2/B3 页。这些 live 消息在兼容模型中仍为 `kind:"file"`，卡片类别由 `displayKind` 表达，不新增 `kind:"link"` 等枚举。demo/offline 输入是已导入的消息模型，不会在运行时把 `content` 当 XML 再解析。
 
@@ -318,14 +320,14 @@ live 线协议的可选投影字段（即使值为空，worker 序列化时也�
 
 32 MiB 是当前 A/B3 共用查询缓存账本的预算，不覆盖离线导入模型、解密数据库副本及所有瞬时分配，因此不是进程 RSS 上限。A 在扫描阶段即时计入完整 locator/projection 的缓存费用；超预算返回 `SEARCH_CACHE_LIMIT` 并释放本次预留和暂存缓存，不发布不完整搜索。B3 命中快照也计入同一账本。B2 保留导航元数据，不另存一份完整消息集。
 
-当前分支新增 API 的主要固定错误码：
+本节 A/B/C API 的主要固定错误码：
 
 - **A 全局搜索/上下文**：`INVALID_ARGUMENT`, `SOURCE_NOT_FOUND`, `SOURCE_SESSION_CHANGED`, `CAPABILITY_UNAVAILABLE`, `WECHAT_NOT_CONNECTED`, `CONVERSATION_NOT_FOUND`, `SEARCH_EXPIRED`, `SEARCH_SOURCE_CHANGED`, `SEARCH_SOURCE_UNREADABLE`, `SEARCH_UNSUPPORTED_SCHEMA`, `SEARCH_BUDGET_EXCEEDED`, `SEARCH_CACHE_LIMIT`, `MESSAGE_TOO_LARGE`, `MESSAGE_DECODE_FAILED`, `WECHAT_DB_UNSUPPORTED`, `RESPONSE_LIMIT_EXCEEDED`, `CONTEXT_TARGET_UNKNOWN`, `CONTEXT_TARGET_CHANGED`。
 - **B2/B3 分页**：`INVALID_ARGUMENT`, `SOURCE_NOT_FOUND`, `SOURCE_SESSION_CHANGED`, `CAPABILITY_UNAVAILABLE`, `WECHAT_NOT_CONNECTED`, `CONVERSATION_NOT_FOUND`, `PAGE_UNSUPPORTED_SCHEMA`, `PAGE_SOURCE_UNVERIFIABLE`, `PAGE_SOURCE_CHANGED`, `PAGE_EXPIRED`, `PAGE_CRITERIA_CHANGED`, `PAGE_BUDGET_EXCEEDED`, `PAGE_SOURCE_UNAVAILABLE`, `PAGE_READ_FAILED`, `PAGE_RESPONSE_INVALID`, `PAGE_RESPONSE_TOO_LARGE`, `RESULT_LIMIT_EXCEEDED`, `SEARCH_BUDGET_EXCEEDED`, `SEARCH_CACHE_LIMIT`, `RESPONSE_LIMIT_EXCEEDED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DECODE_FAILED`, `WECHAT_DB_UNSUPPORTED`, `INVALID_SEARCH_DOCUMENT`, `INVALID_SEARCH_SNAPSHOT`。
 - B2/B3 的源切换错误要求重新取当前来源令牌；`PAGE_SOURCE_CHANGED` 要重新取首屏；`PAGE_EXPIRED` 要重新建会话；服务端有效条件变化的 `PAGE_CRITERIA_CHANGED` 要以当前条件重新查询。客户端夹带替换条件被拒绝不等于原会话已销毁。live B2/B3 的 SQLite 软期限映射为 `PAGE_BUDGET_EXCEEDED`；B3 外层扫描自身的期限（包括内存来源）为 `SEARCH_BUDGET_EXCEEDED`。A 的来源快照变化为 `SEARCH_SOURCE_CHANGED`。
 - C parser 的坏 XML/不支持/硬 XML 预算通常通过 `parseStatus`、有界回退正文及 A 的 coverage 表示，不是独立 parser 异常。live 原始/解压超限及解码失败分别使用 `MESSAGE_TOO_LARGE` / `MESSAGE_DECODE_FAILED`；wire projection 结构无效使用 `PAGE_RESPONSE_INVALID`。客户端本地响应结构错误仍可能由 `PROTOCOL_ERROR` 报告。
 
-worker 错误仍使用固定中文说明，不包含关键词、正文、账号路径、密钥或第三方异常文本；未知内部异常保持 `INTERNAL_ERROR`。本表是当前分支新增能力的码，不把它们追认为旧版 worker 的已发布支持。
+worker 错误仍使用固定中文说明，不包含关键词、正文、账号路径、密钥或第三方异常文本；未知内部异常保持 `INTERNAL_ERROR`。本表说明当前实现的错误语义；客户端仍须按实际运行的 worker 能力与响应校验，不能假定所有历史版本都支持每个码。
 
 ### 合成 benchmark 与未验证边界
 
@@ -351,13 +353,15 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
 
 当前分支有 worker JSON-lines 合成协议测试，覆盖 A 三来源搜索/上下文、B2 三来源游标、B3 三来源关键词快照及切源失效；Python reader/parser/cache、XML 安全和导出隔离由合成/单元测试覆盖；Native 有工作流、ViewModel 与真实子进程合成集成测试。合成与离线 fixture 的结果不证明真实微信账户/数据库版本兼容、真实账户解密或真实数据上的性能。匿名真实结构样本只能由用户自愿提供。
 
-#### 已验证记录与尚未验证边界
+#### 历史验证记录与当前候选边界
 
-- 后端 Python 全量测试：387/387 通过，0 跳过（本分支新增 17 项 stdio/端到端与缓存边界回归；其中共享查询缓存账本一项修正了既有的过期时间平局回归）。完整 locator/projection 在 A 扫描阶段即时计账。默认 32 MiB 下，1000 条各约 60 KiB 的转发投影触发 `SEARCH_CACHE_LIMIT` 并释放本次缓存资源；常规 1005 命中仍保留准确 `total`、前 1000 条 Top-K、`truncated` 与 `coverage`。
+> 以下自动化与 benchmark 记录来自 2026-11-28 的阶段验收；postfix 的 Native Release 682/682、Python 433/433、基础设施 25/25、发布脚本静态 39/39、许可证恢复 6/6，以及更早 Python 425/425 也各属独立历史窗口，不累加成当前产品验收计数。2026-12-01 的源码回归通过窗口、其后的待验证路径身份查询改动、candidate04 的 dirty 历史六套通过及最近 candidate10 的 UI 失败统一记录于[最终报告](final-report.md#v040-validation)。本节不以历史或源码结果替代当前 UI/分发验收。
+
+- 阶段性后端 Python 测试：387/387 通过，0 跳过（当时新增 17 项 stdio/端到端与缓存边界回归；其中共享查询缓存账本一项修正了既有的过期时间平局回归）。完整 locator/projection 在 A 扫描阶段即时计账。默认 32 MiB 下，1000 条各约 60 KiB 的转发投影触发 `SEARCH_CACHE_LIMIT` 并释放本次缓存资源；常规 1005 命中仍保留准确 `total`、前 1000 条 Top-K、`truncated` 与 `coverage`。
 - Demo stdio 合成协议新增覆盖：会话 TTL；切源/版本变化销毁旧页会话；失败导入保留原来源；双向分页并允许续页使用不同 `limit`；精确日期范围的 `total` 与平局顺序；legacy 兼容，以及 A/B3 基于同一来源 snapshot 并共用查询缓存账本。
-- Native P2/P3 全量测试：236/236 通过。WinUI 隔离构建：0 警告、0 错误。
-- 真实 UI 脚本对离线 fixture 完成验收：通过真实文件 picker 导入 fixture；B2 连续下一页跨越 20 页窗口、淘汰后仍可 previous；全局搜索定位精确 hit context 并返回同一组结果；应用退出码为 0 且 worker 已回收。某张 `PrintWindow` previous-footer 截图可能早于重绘；该项结论以 UIA 状态及运行报告为准，不以该截图单独判定。
-- 2026-11-28 已完成 B2/B3 生产 helper + worker serializer 的合成 4-shard benchmark（不是实际 worker JSONL stdio/UI 端到端测量），命令为：
+- 阶段性 Native P2/P3 测试：236/236 通过。该次 WinUI 隔离构建为 0 警告、0 错误。
+- 阶段性真实窗口 UI 脚本对离线 fixture 完成验收：通过真实文件 picker 导入 fixture；B2 连续下一页跨越 20 页窗口、淘汰后仍可 previous；全局搜索定位精确 hit context 并返回同一组结果；应用退出码为 0 且 worker 已回收。某张 `PrintWindow` previous-footer 截图可能早于重绘；该项结论以 UIA 状态及运行报告为准，不以该截图单独判定。
+- 历史 benchmark：2026-11-28 曾完成 B2/B3 生产 helper + worker serializer 的合成 4-shard 测量（不是实际 worker JSONL stdio/UI 端到端测量），命令为：
 
   ```powershell
   & '.\.venv\Scripts\python.exe' -I -B -X utf8 scripts\Benchmark-MessageQueries.py --rows 100000 --shards 4 --conversations 4 --seed 20261128 --index time --page-size 50 --deep-offset 500 --sparse-every 97 --long-every 23 --long-chars 2048 --compress-every 0 --card-percent 12 --media-percent 20 --repeats 1 --timeout 20 --no-tracemalloc
@@ -370,6 +374,96 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
   - 完整性与边界：8 个源码文件的 SHA-256 未变；生成的 4-shard fixture 测量前后未变，现已删除。EXPLAIN 显示 `idx_raw` range 加 `TEMP B-TREE` sort；Python 的 204 个 keyset 候选不是 SQLite 实际扫描行数，SQL progress 也不能替代物理扫描行数。本次未测 `handle_get_messages_page`、JSONL stdio/UI、SQLite 实际扫描行数、OS-cold cache、tracemalloc 或真实微信；dense、no-match 及其他规模仍无已确认测量。32 MiB 查询缓存账本不等于 RSS，不能由上述 helper 结果推断 UI 或真实微信已验证。
 - 尚未验证：卡片展开的实际交互、人工中文 IME、完整布局/无障碍矩阵、真实微信连接及真实微信数据库版本兼容。真实源只处理当前 adapter 发现且能读取的内容；逐分片版本校验不构成跨分片原子快照保证。发布前应继续分别记录这些边界，不能用合成 fixture、单测或 UI 离线验收代替。
 - 失效检测签名（2026-11-28 实测，Windows 11 `10.0.26200` / NTFS `%TEMP%`）：`is_snapshot_current` 的签名为 `(主库大小, 主库 mtime_ns, WAL 大小, WAL mtime_ns, 主库头尾各 64 KiB 的 SHA-256)`。增加内容绑定的直接原因：本机实测文件系统 mtime 刻度远粗于一次快速提交——写入后立即关闭且未改变大小的数据库有相当比例（同长度 UPDATE 实测 15/60、插入新行 28/100、journal 模式切换 2/40 次实验）停留在同一时间刻度，使该次变化逃过纯元数据签名；真实微信重启后写入再退出的形态（主库被 checkpoint 回写、WAL 已删除）同样受影响（实测 15–18%）。补入头尾内容哈希后，以上形态 180/180 次实验全部被检测到，4 分片共 1.7 MiB 的完整校验成本实测约 1.4 ms，续页开销可忽略。边界依旧存在：哈希只覆盖头尾各 64 KiB，理论上一次恰好落在未采样中段、不改变大小且在 checkpoint 后不留 WAL 痕迹的写入仍可能逃逸；签名依然是失效绊线而不是全文件的防篡改证明，与"签名不是对抗所有时间戳篡改的安全快照"同级。对抗性回写原始数据库属明确不防护范围（本工具从不写原始数据库；解密副本位于 worker 私有目录且只读打开，真实微信无法回写它，因此攻击面仅为原始库本身的写入检测）。
+
+<a id="ai-wire-v1"></a>
+
+## AI 本地范围与引用：wire v1（v0.4.0 候选实现）
+
+本节描述当前候选中已实现的本地 AI 范围/引用协议，仍使用本文 v1 JSONL 信封，不是新的 HTTP API。Python worker 只在本机完整准备/读取消息范围与核验引用；所有模型 HTTP、SDK、Key 和自定义请求头均由 Native 端独立处理。用户必须就每次完整范围、收件方、任务和范围先检查本地预览并明确同意，之后 Native 才可发模型请求。**协议实现不等于当前候选全量回归、UI 验收或正式发布已完成**；当前待验收项与历史结果见 [AI 助手验证状态](ai-assistant.md#verification)。实现不满足契约时应明确禁用/报错，不能退化为分析首屏、全局搜索 Top-K 或临时上下文。
+
+### 能力与身份
+
+- 能力名为 `ai_scope_v1`、`message_row_refs_v1`；聚合 `capabilities` 和支持来源的 `sourceCapabilities` 均应声明。客户端必须按当前来源检查能力；缺少能力或 schema 不支持时不给出完整分析承诺。
+- 普通预览消息可带非空、随机、不透明的 `rowToken`。公开消息 `id`、相同时间/正文或 record 相等性不能替代可信行身份；跨页选择不得因 UI 页淘汰而静默丢失。token 有数量/字节/寿命预算，过期需重新选择。
+- 每个 AI 命令都带 `source` 与当前 `sourceSessionId` 并验证；`sourceSessionId` 沿用来源实例/epoch 含义，不是账户 ID。切源、重导入、重连、worker 重启后不能把旧令牌重绑到新来源。
+- 下面 payload 使用字段白名单。未知字段、替换条件、伪游标、跨 scope/ref/token 都必须拒绝；不接受物理路径、表名、rowid 或伪造的搜索 `searchId` / `hitId`。
+
+### `prepare_ai_scope`
+
+首次 payload：
+
+```json
+{"source":"offline","sourceSessionId":"…","conversationId":"…","mode":"conversation","startDate":null,"endDate":null,"includeTranscripts":false}
+```
+
+- `mode` 仅 `conversation` / `selection`。会话模式不允许 `rowTokens`，也不允许 `query`；日期仍按 UTC+08:00 包含式边界。AI 分析会话日期范围的完整候选，不暗中继承中栏关键词。
+- 选择模式必须另带非空 `rowTokens:[…]`，全部属于当前来源的同一会话，`startDate` 与 `endDate` 必须为 `null`。任一 token 过期/无效都不能静默少选几条后继续。
+- `includeTranscripts` 是显式布尔值；仅允许既有、授权的转写文字，不触发新转写或 live 隐藏转写缓存读取。
+
+续步 payload 仅为 `{source,sourceSessionId,prepareId,continuationToken}`，不能重复/替换原始筛选。每次为有界短步骤，不跨 RPC 保留活动 SQLite 事务或阻塞生成器。
+
+准备中返回：
+
+```json
+{"status":"preparing","prepareId":"…","continuationToken":"…","processedMessages":100}
+```
+
+完成返回 `{status:"ready",prepareId,manifest}`。manifest 精确字段为：
+
+```json
+{
+  "scopeId":"…","sourceSessionId":"…","source":"offline",
+  "conversation":{"id":"…","title":"…","kind":"group"},
+  "mode":"conversation","startDate":null,"endDate":null,
+  "totalMessages":1,"totalFragments":1,"textBytes":6,
+  "scopeHash":"小写 SHA-256 十六进制摘要",
+  "rangeComplete":true,
+  "coverage":{"complete":true,"partialMessages":0,"warnings":[]},
+  "createdAt":"2026-11-29T00:00:00Z","expiresAt":"2026-11-29T02:00:00Z",
+  "includeTranscripts":false
+}
+```
+
+该形状示例不是可重放响应（摘要是说明文字）。`createdAt` / `expiresAt` 为 UTC ISO 8601；hash 为小写 SHA-256 hex。准备完成时必须复核全部相关来源版本、分片覆盖和预算，才可发布 ready。`rangeComplete:true` 仅表示范围读取完整；`coverage.complete` 表示文本解析覆盖，二者不可混同。空范围是合法零 scope，但在本地结束，不请求模型。分片逐片验证不等于跨数据库原子快照或全文件防篡改保证。
+
+### `get_ai_scope_page`
+
+只允许以下一种读取模式：
+
+```text
+{source,sourceSessionId,scopeId,cursor:null|string,limit:1..100}
+{source,sourceSessionId,scopeId,refIds:[scope 成员],limit:1..100,cursor?:null|string}
+```
+
+第一种遍历冻结范围，第二种按 refId 集合取原始证据。两种语义不能混用；证据续页游标绑定原 refIds 集合。所有游标都绑定 scope、模式和位置；不能跨模式/范围复用，不能悄悄丢掉长消息片段。
+
+响应 `{scopeId,sourceSessionId,items:[fragment],nextCursor:null|string}`，fragment 仅包含：
+
+```json
+{"refId":"M000001","fragmentIndex":0,"fragmentCount":1,"sender":"合成发送者","timestamp":"2026-11-24T09:12:00+08:00","kind":"text","content":"合成","transcript":null}
+```
+
+- `refId` 按时间正序的消息单调分配；同一长消息拆成多个片段时共享 refId，`fragmentIndex` 从 0 连续到 `fragmentCount-1`。片段不是额外消息身份，不按公开消息 ID 去重。
+- 冻结片段不附加公开消息 ID、rowToken、来源 locator、物理路径、原始 XML 或任意预览属性。正文自己含有的路径/隐私仍是正文，不能承诺自动脱敏。
+- `textBytes` 是按片段顺序拼接的全部 `content` 与 `transcript`（null 视为空串）UTF-8 字节数；不包含其他字段。
+- `scopeHash`：按精确片段顺序，令每片 canonical 文本为 `refId + "\n" + invariant(fragmentIndex) + "\n" + invariant(fragmentCount) + "\n" + sender + "\n" + timestamp + "\n" + kind + "\n" + content + "\n" + (transcript ?? "")`。将其编码为 UTF-8，再将 ASCII 的“该片字节长度 + `:`”作为**每片**前缀，一并依次输入 SHA-256。JSON 字段顺序与转义不参与摘要，Native 不得二次规范化文本或时间。
+- worker 按实际 UTF-8 编码计量**完整 JSONL 信封与换行**，每页不超过 512 KiB（低于通用 1 MiB 行限）；必要时缩页/拆片但不得丢字。Native 收齐后核对总消息/片段数、连续片段、字节数和摘要，未验证内容不能外发。
+
+### `get_ai_message_context` 与 `release_ai_scope`
+
+- 上下文 payload 仅 `{source,sourceSessionId,scopeId,refId,before:0..20,after:0..20}`。先验 scope 成员资格，再重读并复核目标身份/内容指纹；响应沿用 `{conversation,items,focusIndex,hasEarlier,hasLater}`，另加 `{scopeId,refId,sourceSessionId}`。冻结摘录不是已验证原库定位的证明，失效不得跳到近似消息。邻居只作本地核对，不自动扩充外发范围。
+- 释放 payload 为 `{source,sourceSessionId,scopeId?:string,prepareId?:string}`，且恰好指定一个 ID；返回 `{released:true}`。合法释放幂等，过期来源释放也不得把 ID 重绑到新来源。取消、过期、切源与关闭均需释放准备态/ready 态资源。
+
+### 预算、错误与 Native 责任
+
+- Native 执行模型网络调用，Python worker 不接收 API Key 或自定义请求头。每次分析必须基于本地完整准备并校验的 scope，预览收件方、任务与精确范围后获得一次性用户确认；编辑协议/API、配置、问题或范围会撤销旧确认。Chat Completions、Responses 与 Anthropic Messages 明确选择，不自动 fallback。模型输出为不可信文本，不触发本机工具或操作。
+- OpenAI 兼容 Chat Completions 与 Responses 每次均设置 `store:false`，不附带 `previous_response_id`、conversation ID 或历史。该参数仅表示客户端请求选项，不保证服务端遵从或留存策略。
+
+冻结上限：200,000 候选、16 MiB 冻结正文、2 个 scope/准备态合计、32 MiB 估算 AI 账本（含 row registry/在途状态）、512 KiB 完整页、scope 硬 TTL 2 小时。账本不是 RSS 硬上限，也不等于既有 A/B3 查询缓存。Native 确认有效期 10 分钟、单任务 30 分钟、计划模型请求最多 64 次；结果/中间文本/引用另有有界预算，超限明确失败而不静默裁剪。
+
+冻结错误：`AI_SCOPE_EXPIRED`、`AI_SCOPE_STALE`、`AI_SELECTION_EXPIRED`、`AI_INVALID_REFERENCE`、`AI_BUDGET_EXCEEDED`、`AI_SCOPE_PROTOCOL_ERROR`。当前 worker 另用 `AI_SCOPE_READ_FAILED` 表示无法完整读取/无效文本；Native 契约另有 `AI_SCOPE_UNSUPPORTED`。可按实际情形复用 `INVALID_ARGUMENT`、来源/能力错误。启用前必须核对 worker 与 Native 实际码一致，不能将这些边界合并为“没有消息”。只给固定安全说明，不泄露原异常、正文、密钥或路径。
+
+确认/网络不属于 worker 协议：Native 本地准备并核验完整范围后预览，确认绑定 scope hash、任务/问题及配置版本；任何编辑使旧授权失效。HTTP 不持有全局 OperationGate。取消本地准备只阻止下一短步骤，当前 RPC 排空后释放，不用缩短 WorkerClient 超时来杀共享 worker；不能保证中断任意磁盘/解密。取消网络停止接收和后续请求，但已外发数据不可撤回，不能保证服务端停止或不计费。流式草稿、部分覆盖、输出截断、未知引用均不能标为完整成功。
 
 ## 错误码
 

@@ -1,0 +1,362 @@
+{
+  "schemaVersion": 2,
+  "date": "2026-11-30",
+  "assetsSha256": "721964045279479bcb01a70f67d820a749e1019fa920e7dcc95d19b69819a4f6",
+  "scope": "resolved AI dependency closure; not legal audit or full product SBOM",
+  "snapshotPolicy": "Historical package snapshots are retained here. Each generated application binds its exact source index, assets/deps, license report and payload through BUILD-INFO.json and BUILD-SOURCE-MANIFEST.json; this source index intentionally does not self-reference generated build hashes.",
+  "packages": [
+    {
+      "package": "Anthropic/13.14.0",
+      "repositoryCommit": "57449956808aa6528f901d12312758426b2b0cee",
+      "files": [
+        {
+          "file": "LICENSES/nuget/anthropic/13.14.0/anthropic.nuspec",
+          "source": ".tools/packages/anthropic/13.14.0/anthropic.nuspec",
+          "bytes": 2238,
+          "sha256": "9f7d8308cd2aed714b933fb8b9c3424aaed4b56d295356abc3395afc82b76811"
+        },
+        {
+          "file": "LICENSES/nuget/anthropic/13.14.0/LICENSE",
+          "source": ".tools/packages/anthropic/13.14.0/LICENSE",
+          "bytes": 11345,
+          "sha256": "7fc343be7ec189b803c1872267cbaf0381b12ffdb22d972b8ea7b21b262ba563"
+        },
+        {
+          "file": "LICENSES/nuget/anthropic/13.14.0/LICENSE-MIT",
+          "source": ".tools/packages/anthropic/13.14.0/LICENSE-MIT",
+          "bytes": 1441,
+          "sha256": "b96c2d2c933003d118fd2d0796e24cd1ba5fc116d238fad56c95f7df6073eecd"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.AI.Abstractions/10.5.1",
+      "repositoryCommit": "2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/microsoft.extensions.ai.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.ai.abstractions/10.5.1/microsoft.extensions.ai.abstractions.nuspec",
+          "bytes": 1827,
+          "sha256": "ab0e5efeb6af7e53ad09006f0735150831fc050c6fd65e1bf9d1960cdd7deeb2"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/extensions/2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d/LICENSE",
+          "bytes": 1121,
+          "sha256": "47f0ad8ba753eae5de6178291cd8f38bbb42d2368b177f8e11714ad17c701275"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.ai.abstractions/10.5.1/THIRD-PARTY-NOTICES-upstream.TXT",
+          "source": "https://raw.githubusercontent.com/dotnet/extensions/2d4d2df0ba38ee9aa0ed363ddab33d7ae7880b6d/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 354,
+          "sha256": "07f3e74329ed32ac9229a75ae994b98b30aadb1d9947eee926eed3d3fc4cf0c6"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Configuration.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.configuration.abstractions/10.0.10/microsoft.extensions.configuration.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.configuration.abstractions/10.0.10/microsoft.extensions.configuration.abstractions.nuspec",
+          "bytes": 1998,
+          "sha256": "9782906731f192523e01dde11f749492c342738614c73f2fb794b13232eb5e8c"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.configuration.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.configuration.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.configuration.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.DependencyInjection.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.dependencyinjection.abstractions/10.0.10/microsoft.extensions.dependencyinjection.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.dependencyinjection.abstractions/10.0.10/microsoft.extensions.dependencyinjection.abstractions.nuspec",
+          "bytes": 1744,
+          "sha256": "0c95e70ef7abddd0120b259dd80f5677c22b4f638fb8c5aa50846c03c65a7569"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.dependencyinjection.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.dependencyinjection.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.dependencyinjection.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Diagnostics.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.diagnostics.abstractions/10.0.10/microsoft.extensions.diagnostics.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.diagnostics.abstractions/10.0.10/microsoft.extensions.diagnostics.abstractions.nuspec",
+          "bytes": 3514,
+          "sha256": "343d515100c9dd789f91cb1dffcd966ef482b688cdc5711c2b4de20adfb82474"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.diagnostics.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.diagnostics.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.diagnostics.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.FileProviders.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.fileproviders.abstractions/10.0.10/microsoft.extensions.fileproviders.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.fileproviders.abstractions/10.0.10/microsoft.extensions.fileproviders.abstractions.nuspec",
+          "bytes": 1928,
+          "sha256": "7c4a745071335ffaf8c632cef40da244796bed7c529948e73343bc52f74cbbed"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.fileproviders.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.fileproviders.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.fileproviders.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Hosting.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.hosting.abstractions/10.0.10/microsoft.extensions.hosting.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.hosting.abstractions/10.0.10/microsoft.extensions.hosting.abstractions.nuspec",
+          "bytes": 5333,
+          "sha256": "26d203bead3f6166038cd3b07befe2cd69c94918a085cb352eba94d995291c7b"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.hosting.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.hosting.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.hosting.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Logging.Abstractions/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.logging.abstractions/10.0.10/microsoft.extensions.logging.abstractions.nuspec",
+          "source": ".tools/packages/microsoft.extensions.logging.abstractions/10.0.10/microsoft.extensions.logging.abstractions.nuspec",
+          "bytes": 3000,
+          "sha256": "bedb09d9a04ea6d879e6566e886f200ae741a364d1d5b234e09376217a948e56"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.logging.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.logging.abstractions/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.logging.abstractions/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Options/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.options/10.0.10/microsoft.extensions.options.nuspec",
+          "source": ".tools/packages/microsoft.extensions.options/10.0.10/microsoft.extensions.options.nuspec",
+          "bytes": 3195,
+          "sha256": "ee55c6f0fca958a27d90d3c9a9d974ff1b8dd7e625565bb8219d84c3bed4e894"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.options/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.options/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.options/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "Microsoft.Extensions.Primitives/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.primitives/10.0.10/microsoft.extensions.primitives.nuspec",
+          "source": ".tools/packages/microsoft.extensions.primitives/10.0.10/microsoft.extensions.primitives.nuspec",
+          "bytes": 1756,
+          "sha256": "7c5215df6da89c10f7a9813d8f5c8968a7ac6870afb71129fd045c37f5861bbe"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.primitives/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/microsoft.extensions.primitives/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/microsoft.extensions.primitives/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "OpenAI/2.15.0",
+      "repositoryCommit": "df2ac26b0f466aa022d5418833cdf70d86cfd40a",
+      "files": [
+        {
+          "file": "LICENSES/nuget/openai/2.15.0/openai.nuspec",
+          "source": ".tools/packages/openai/2.15.0/openai.nuspec",
+          "bytes": 1889,
+          "sha256": "f17fdef592875e9c1bbd58ce7a928a82995f6cfe7dcc83434a8c9af661851967"
+        },
+        {
+          "file": "LICENSES/nuget/openai/2.15.0/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/openai/openai-dotnet/df2ac26b0f466aa022d5418833cdf70d86cfd40a/LICENSE",
+          "bytes": 1095,
+          "sha256": "5b1ac9960dc46756e316a2962c77fb8cbdee8fa87c9ab1825671235fac6a1f96"
+        }
+      ]
+    },
+    {
+      "package": "System.ClientModel/1.16.0",
+      "repositoryCommit": "dcd5b3aadd7fe3ebc73a22408cb514bd18ec3e6f",
+      "files": [
+        {
+          "file": "LICENSES/nuget/system.clientmodel/1.16.0/system.clientmodel.nuspec",
+          "source": ".tools/packages/system.clientmodel/1.16.0/system.clientmodel.nuspec",
+          "bytes": 4037,
+          "sha256": "47d0681f5b0240516beff6162daa4ee1a2cfc975b9e290007179e07fdde98fd2"
+        },
+        {
+          "file": "LICENSES/nuget/system.clientmodel/1.16.0/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/Azure/azure-sdk-for-net/dcd5b3aadd7fe3ebc73a22408cb514bd18ec3e6f/LICENSE.txt",
+          "bytes": 1076,
+          "sha256": "9b45236978bb5cd5de992021769e1eeaa79f0116d3b02cf8ba065a1ed603d5fa"
+        }
+      ]
+    },
+    {
+      "package": "System.Memory.Data/10.0.10",
+      "repositoryCommit": "f7d90799ce4ef09a0bb257852a57248d2a8fb8dd",
+      "files": [
+        {
+          "file": "LICENSES/nuget/system.memory.data/10.0.10/system.memory.data.nuspec",
+          "source": ".tools/packages/system.memory.data/10.0.10/system.memory.data.nuspec",
+          "bytes": 1844,
+          "sha256": "4c9a3be6a943eddbdf126298c8c049150abc5756965d5a8b2e13af845b84a194"
+        },
+        {
+          "file": "LICENSES/nuget/system.memory.data/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/system.memory.data/10.0.10/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/system.memory.data/10.0.10/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/f7d90799ce4ef09a0bb257852a57248d2a8fb8dd/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    },
+    {
+      "package": "System.Security.Cryptography.ProtectedData/10.0.0",
+      "repositoryCommit": "b0f34d51fccc69fd334253924abd8d6853fad7aa",
+      "files": [
+        {
+          "file": "LICENSES/nuget/system.security.cryptography.protecteddata/10.0.0/system.security.cryptography.protecteddata.nuspec",
+          "source": ".tools/packages/system.security.cryptography.protecteddata/10.0.0/system.security.cryptography.protecteddata.nuspec",
+          "bytes": 1530,
+          "sha256": "6f2769743da544fc8bcca74ffd58b319185aa24964cd737ad91c08473f159e6c"
+        },
+        {
+          "file": "LICENSES/nuget/system.security.cryptography.protecteddata/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "source": ".tools/packages/system.security.cryptography.protecteddata/10.0.0/THIRD-PARTY-NOTICES.TXT",
+          "bytes": 78041,
+          "sha256": "6d15e10a101c6bfff2ab4429ed061bf76c456fc4b23ad6b03e0d0f8377148a21"
+        },
+        {
+          "file": "LICENSES/nuget/system.security.cryptography.protecteddata/10.0.0/LICENSE-upstream.txt",
+          "source": "https://raw.githubusercontent.com/dotnet/dotnet/b0f34d51fccc69fd334253924abd8d6853fad7aa/LICENSE.TXT",
+          "bytes": 1115,
+          "sha256": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "date": "2026-11-29",
+      "assetsSha256": "b7cf6e8cd35f8c1da63d01537d935e9c02325f2fca30d59de956ad85643a7297",
+      "sourceIndexSha256": "8bb3c0e8a2e0b69c5f7d48f5cf2f05305aeef0f3e4d80165fa579b35cbdcbbab",
+      "note": "Preserved prior resolved-closure snapshot; package records are unchanged."
+    }
+  ],
+  "historicalSnapshots": [
+    {
+      "snapshotId": "ai-continuation-publish-20261129-04",
+      "status": "historical_frozen_candidate",
+      "acceptance": "not_asserted",
+      "assetsPath": "src/NativeApp/obj/project.assets.json",
+      "assetsBytes": 197476,
+      "assetsSha256": "721964045279479bcb01a70f67d820a749e1019fa920e7dcc95d19b69819a4f6",
+      "candidatePath": "artifacts/ai-continuation-publish-20261129-04/微信记忆App",
+      "depsPath": "artifacts/ai-continuation-publish-20261129-04/微信记忆App/WeChat-History.deps.json",
+      "depsBytes": 47004,
+      "depsSha256": "ced0289fd35dc6f1f0e99c7f25f25ad19b0911ea0e0c98adf77303eb18586d61",
+      "nativeLicenseReportPath": "artifacts/ai-continuation-publish-20261129-04/native-license-report.json",
+      "nativeLicenseReportSha256": "379f260f7bc942ee566a1bbc4ac0ba02567a240aec98a5b68288968a16b2c02e",
+      "aiPackageCount": 14,
+      "licenseMaterialCount": 40,
+      "allRecordedMaterialHashesVerified": true,
+      "scope": "Historical -04 assets snapshot revalidation; not legal audit, full product SBOM, or release approval."
+    }
+  ],
+  "candidateSnapshots": []
+}

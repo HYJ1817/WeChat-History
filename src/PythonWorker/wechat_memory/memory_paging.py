@@ -133,7 +133,7 @@ class ImmutableMessagePageProvider(Generic[Item]):
         return PageWindow(
             tuple(conversation.messages[index] for index in selected),
             selected[0] if selected else None, selected[-1] if selected else None,
-            len(indices) > limit,
+            len(indices) > limit, tuple(selected),
         )
 
     def _find_conversation(self, conversation_id: str) -> _Conversation[Item] | None:

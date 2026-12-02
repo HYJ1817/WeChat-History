@@ -1,0 +1,5 @@
+FFmpeg 9.0.3 minimal decoder; accepted binary SHA-256: bebffbc9d60f02bc6c71dadf3e34edd13f1e802e23a0d7839c3f282599664f2d
+License reported by the accepted executable's -L output: LGPL-2.1-or-later.
+Exact FFmpeg and zlib source archives, signatures, build recipe/configuration and notices are in the sanitized source bundle listed in SOURCES.json.
+The release source URL is planned but not yet published; no public release URL is currently available.
+Byte-for-byte reproducibility is not established; no patent clearance or formal legal review is asserted.

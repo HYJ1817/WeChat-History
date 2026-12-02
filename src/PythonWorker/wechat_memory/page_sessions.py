@@ -57,6 +57,8 @@ class CursorPage(Generic[Item]):
     previous_cursor: str | None
     next_cursor: str | None
     sort_version: str = "precise-v1"
+    # Server-only physical keys; never serialized as client locators.
+    row_keys: tuple = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,6 +80,7 @@ class PageWindow(Generic[Item, Key]):
     first_key: Key | None
     last_key: Key | None
     has_more: bool
+    row_keys: tuple = ()
 
 
 class PageProvider(Protocol[State, Key, Item]):
@@ -230,7 +233,7 @@ class PageSessionManager(Generic[State, Key, Item]):
                     next_cursor = self._remember_cursor(session, window.last_key, "after", policy)
         return CursorPage(
             window.items, session.total, session.page_session_id,
-            previous_cursor, next_cursor,
+            previous_cursor, next_cursor, row_keys=window.row_keys,
         )
 
     @staticmethod

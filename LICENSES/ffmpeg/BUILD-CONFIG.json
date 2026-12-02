@@ -1,0 +1,80 @@
+{
+  "component": "FFmpeg",
+  "version": "9.0.3",
+  "architecture": "x64",
+  "toolchain": "MSVC 19.51.36260.0",
+  "linkage": "static FFmpeg and zlib 1.4",
+  "configureOptions": [
+    "--toolchain=msvc",
+    "--prefix=<build-output/ffmpeg-install>",
+    "--disable-autodetect",
+    "--disable-gpl",
+    "--disable-nonfree",
+    "--disable-version3",
+    "--disable-libx264",
+    "--disable-libx265",
+    "--disable-everything",
+    "--disable-network",
+    "--disable-doc",
+    "--disable-debug",
+    "--disable-x86asm",
+    "--disable-shared",
+    "--enable-static",
+    "--enable-ffmpeg",
+    "--disable-ffplay",
+    "--disable-ffprobe",
+    "--enable-zlib",
+    "--extra-cflags=-I<build-output/zlib-install/include>",
+    "--extra-ldflags=-libpath:<build-output/zlib-install/lib>",
+    "--enable-decoder=hevc",
+    "--enable-parser=hevc",
+    "--enable-demuxer=hevc",
+    "--enable-encoder=png",
+    "--enable-muxer=image2pipe",
+    "--enable-protocol=pipe",
+    "--enable-filter=scale",
+    "--enable-swscale"
+  ],
+  "features": {
+    "decoder": [
+      "hevc"
+    ],
+    "parser": [
+      "hevc"
+    ],
+    "demuxer": [
+      "hevc"
+    ],
+    "encoder": [
+      "png"
+    ],
+    "muxer": [
+      "image2pipe"
+    ],
+    "protocol": [
+      "pipe"
+    ],
+    "filter": [
+      "scale"
+    ],
+    "swscale": true,
+    "zlib": "1.4, statically linked"
+  },
+  "runtimeLicenseOutput": "LICENSES/ffmpeg/BINARY-LICENSE.txt",
+  "licenseReportedByAcceptedBinary": "LGPL-2.1-or-later",
+  "notEnabled": [
+    "GPL",
+    "version3",
+    "nonfree",
+    "network",
+    "x264",
+    "x265",
+    "ffplay",
+    "ffprobe"
+  ],
+  "notes": [
+    "The scale filter is explicitly enabled; enabling swscale alone did not satisfy the WXGF YUV420P-to-PNG path.",
+    "FFmpeg's automatically required base filters may also be present.",
+    "The accepted output uses only the configured decoder/encoder path; the runtime -buildconf transcript is retained in the source asset."
+  ]
+}

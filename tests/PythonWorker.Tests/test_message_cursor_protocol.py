@@ -188,11 +188,11 @@ class MessageCursorProtocolTests(unittest.TestCase):
             hello = pipe.call("hello")
             self.assertIn("message_cursor_pagination", hello["capabilities"])
             self.assertEqual(hello["sourceCapabilities"]["wechat4"],
-                             ["message_cursor_pagination", "message_keyword_pagination"])
+                             ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
             self.assertEqual(hello["sourceCapabilities"]["demo"],
-                             ["message_cursor_pagination", "message_keyword_pagination"])
+                             ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
             self.assertEqual(hello["sourceCapabilities"]["offline"],
-                             ["message_cursor_pagination", "message_keyword_pagination"])
+                             ["message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"])
 
             demo_sid = hello["sourceSessionId"]
             demo_conversations = pipe.call("list_conversations", {"source": "demo"})["items"]
