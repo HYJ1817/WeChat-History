@@ -857,6 +857,52 @@ def package(args):
         raise
 
 
+def verify_nuget_license_provenance(project_root):
+    """Fail-closed verification that every LICENSES/nuget supplemental file still
+    matches its SOURCES.json provenance record byte-for-byte. Returns a report;
+    raises ReleaseError on any mismatch, missing file or malformed record.
+    Line-ending conversion of these legal texts is a provenance-corrupting input
+    error, never a tolerable difference."""
+    root = Path(project_root)
+    nuget_root = root / "LICENSES" / "nuget"
+    report = {"schemaVersion": 1, "packages": 0, "files": 0, "verified": [], "problems": []}
+    if not nuget_root.is_dir():
+        return report
+    for index in sorted(nuget_root.rglob("SOURCES.json")):
+        provenance = load_json(index)
+        package = provenance.get("package")
+        if not isinstance(package, str) or not package:
+            raise ReleaseError(f"Supplemental license record lacks a package identity: {index}")
+        report["packages"] += 1
+        files = provenance.get("files")
+        if not isinstance(files, list) or not files:
+            raise ReleaseError(f"Supplemental license record has no files: {index}")
+        for material in files:
+            for key in ("file", "bytes", "sha256", "source"):
+                if key not in material:
+                    raise ReleaseError(f"Supplemental license record misses {key}: {index}")
+            relative = material["file"]
+            if not relative.startswith("LICENSES/nuget/"):
+                raise ReleaseError(f"License provenance path escapes the supplemental tree: {relative}")
+            target = root / relative
+            if not target.exists():
+                report["problems"].append(relative)
+                raise ReleaseError(f"Supplemental license file is missing: {relative}")
+            target = regular_file(target)
+            record = file_record(target)
+            report["files"] += 1
+            if record["sha256"] != material["sha256"] or record["bytes"] != material["bytes"]:
+                report["problems"].append(relative)
+                raise ReleaseError(f"Supplemental license bytes changed (possible line-ending conversion): {relative}")
+            report["verified"].append(relative)
+    return report
+
+
+def check_nuget_licenses(args):
+    report = verify_nuget_license_provenance(args.project_root)
+    print(json.dumps(report, ensure_ascii=False))
+
+
 def parser():
     result = argparse.ArgumentParser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
@@ -866,6 +912,9 @@ def parser():
     worker_ffmpeg = commands.add_parser("check-worker-ffmpeg", help="Reject ambient/duplicate FFmpeg packaging before smoke tests.")
     worker_ffmpeg.add_argument("--app-directory", required=True, type=Path)
     worker_ffmpeg.set_defaults(handler=check_worker_ffmpeg)
+    licenses = commands.add_parser("check-nuget-licenses", help="Fail-closed byte-exact verification of LICENSES/nuget provenance records.")
+    licenses.add_argument("--project-root", required=True, type=Path)
+    licenses.set_defaults(handler=check_nuget_licenses)
     for command, handler in (("begin", begin), ("environment", environment), ("finalize", finalize), ("package", package)):
         item = commands.add_parser(command)
         item.add_argument("--project-root", required=True, type=Path)

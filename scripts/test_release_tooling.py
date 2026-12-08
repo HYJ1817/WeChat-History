@@ -163,6 +163,53 @@ class NegativeReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(TOOL.ReleaseError, "duplicate"):
             TOOL.indexed_records(records)
 
+    def license_tree(self, entries):
+        """Author a tiny synthetic LICENSES/nuget tree; returns (root, records)."""
+        for relative, data in entries.items():
+            path = self.root / "LICENSES" / "nuget" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        return self.root
+
+    def test_nuget_license_provenance_accepts_exact_bytes_and_rejects_line_ending_conversion(self):
+        payload = b"synthetic license text\nwith lf only\n"
+        digest = __import__("hashlib").sha256(payload).hexdigest()
+        index = {"package": "synthetic/1.0.0", "files": [
+            {"file": "LICENSES/nuget/synthetic/1.0.0/LICENSE.txt", "source": "synthetic-cache", "bytes": len(payload), "sha256": digest},
+        ]}
+        self.license_tree({"synthetic/1.0.0/LICENSE.txt": payload,
+                           "synthetic/1.0.0/SOURCES.json": json.dumps(index).encode()})
+        report = TOOL.verify_nuget_license_provenance(self.root)
+        self.assertEqual((report["files"], report["problems"]), (1, []))
+        # CRLF conversion is exactly the provenance corruption class being guarded.
+        converted = payload.replace(b"\n", b"\r\n")
+        (self.root / "LICENSES/nuget/synthetic/1.0.0/LICENSE.txt").write_bytes(converted)
+        with self.assertRaisesRegex(TOOL.ReleaseError, "bytes changed"):
+            TOOL.verify_nuget_license_provenance(self.root)
+
+    def test_nuget_license_provenance_rejects_missing_truncated_and_escaping_records(self):
+        payload = b"synthetic bytes"
+        digest = __import__("hashlib").sha256(payload).hexdigest()
+        base = {"package": "synthetic/1.0.0", "files": [
+            {"file": "LICENSES/nuget/synthetic/1.0.0/LICENSE.txt", "source": "synthetic-cache", "bytes": len(payload), "sha256": digest},
+        ]}
+        for label, mutate in (
+            ("missing", lambda: (self.root / "LICENSES/nuget/synthetic/1.0.0/LICENSE.txt").unlink()),
+            ("truncated", lambda: (self.root / "LICENSES/nuget/synthetic/1.0.0/LICENSE.txt").write_bytes(payload[:-1])),
+        ):
+            with self.subTest(label=label):
+                self.license_tree({"synthetic/1.0.0/LICENSE.txt": payload,
+                                   "synthetic/1.0.0/SOURCES.json": json.dumps(base).encode()})
+                mutate()
+                with self.assertRaises(TOOL.ReleaseError):
+                    TOOL.verify_nuget_license_provenance(self.root)
+        escaping = json.loads(json.dumps(base))
+        escaping["files"][0]["file"] = "LICENSES/other.txt"
+        self.license_tree({"synthetic/1.0.0/LICENSE.txt": payload,
+                           "synthetic/1.0.0/SOURCES.json": json.dumps(escaping).encode()})
+        with self.assertRaisesRegex(TOOL.ReleaseError, "escapes"):
+            TOOL.verify_nuget_license_provenance(self.root)
+
     def test_output_reuse_and_nested_output_refused(self):
         app = self.root / "app"
         app.mkdir()
