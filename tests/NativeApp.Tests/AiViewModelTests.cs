@@ -562,6 +562,96 @@ public sealed class AiViewModelTests
         Assert.Equal(plain, protector.Unprotect(protectedBytes));
     }
 
+    [Fact]
+    public async Task StreamingDeltasAccumulateExactlyOnceAndFinalTextUsesVerifiedParagraphs()
+    {
+        await using var app = new TestApp(); await app.Initialize();
+        var ai = app.Vm.Ai;
+        // Small deltas remain below the confirmed 8192-character output budget.
+        var deltas = Enumerable.Range(0, 100).Select(i => $"第{i:D3}段合成回答 [M000001]\n").ToList();
+        app.Provider.CustomDeltas = deltas;
+        ai.Question = "合成范围有哪些回答？";
+        await ai.PrepareAsync(AiTaskKind.Question);
+        await ai.ConfirmAsync(true);
+        Assert.Equal(AiRunState.Completed, ai.State);
+        // Successful output normalizes paragraphs; the UI must use the verified result.
+        Assert.Equal(string.Join("\n\n", deltas.Select(d => d.Trim())), ai.ResultText);
+    }
+
+    [Fact]
+    public async Task FirstDeltaPaintsBeforeCompletionAndShortTailAppearsWhileProviderIsIdle()
+    {
+        await using var app = new TestApp(); await app.Initialize();
+        var ai = app.Vm.Ai;
+        string first = "首段立即可见 ", tail = "不足4096字符的尾部 [M000001]";
+        app.Provider.CustomDeltas = [first, tail]; app.Provider.Pause = true;
+        var painted = new List<string>();
+        var tailVisible = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        ai.PropertyChanged += (_, e) =>
+        {
+            if (e.PropertyName != nameof(AiAssistantViewModel.ResultText)) return;
+            painted.Add(ai.ResultText);
+            if (ai.ResultText == first + tail) tailVisible.TrySetResult();
+        };
+        ai.Question = "本次合成问题";
+        await ai.PrepareAsync(AiTaskKind.Question);
+        Task run = ai.ConfirmAsync(true);
+        await app.Provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(first, painted.First(p => p.Length > 0));
+        Assert.False(run.IsCompleted);
+        await tailVisible.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.False(run.IsCompleted);
+        app.Provider.Continue.TrySetResult(); await run;
+        Assert.Equal(AiRunState.Completed, ai.State);
+        Assert.Equal(first + tail, ai.ResultText);
+    }
+
+    [Theory]
+    [InlineData("cancel")]
+    [InlineData("source")]
+    [InlineData("settings")]
+    [InlineData("shutdown")]
+    public async Task StoppingPreservesAcceptedTailAndLateTextCannotReturnAfterClear(string stop)
+    {
+        await using var app = new TestApp(); await app.Initialize();
+        var ai = app.Vm.Ai;
+        string first = "已接受的首段 ", tail = "取消时必须保留的尾部 [M000001]";
+        app.Provider.CustomDeltas = [first, tail]; app.Provider.Pause = true;
+        ai.Question = "合成停止场景";
+        await ai.PrepareAsync(AiTaskKind.Question);
+        Task run = ai.ConfirmAsync(true);
+        await app.Provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        if (stop == "cancel") ai.Cancel();
+        else if (stop == "source") ai.InvalidateSource();
+        else if (stop == "settings") ai.OpenAi.Model = "changed-synthetic-model";
+        else await ai.ShutdownAsync();
+        Assert.Equal(first + tail, ai.ResultText);
+        Assert.Contains(first + tail, ai.CopyText());
+        Assert.NotEqual(AiRunState.Completed, ai.State);
+        app.Provider.Continue.TrySetResult(); await run;
+        Assert.DoesNotContain("LATE-DELTA", ai.ResultText);
+        if (stop == "shutdown") return;
+        Assert.True(await ai.ClearResultAsync(true));
+        app.DrainUiUpdates();
+        Assert.Empty(ai.ResultText);
+    }
+
+    [Fact]
+    public async Task CopyAndSaveWhileStreamingIncludeTheAcceptedTail()
+    {
+        await using var app = new TestApp(); await app.Initialize();
+        var ai = app.Vm.Ai;
+        app.Provider.CustomDeltas = ["首段 ", "复制保存也要保留尾部 [M000001]"]; app.Provider.Pause = true;
+        ai.Question = "合成保存场景";
+        await ai.PrepareAsync(AiTaskKind.Question);
+        Task run = ai.ConfirmAsync(true);
+        await app.Provider.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Contains(string.Concat(app.Provider.CustomDeltas), ai.CopyText());
+        Assert.True(await ai.SaveResultAsync(app.PathFor("streaming.md"), false));
+        Assert.Contains("复制保存也要保留尾部", await File.ReadAllTextAsync(app.PathFor("streaming.md")));
+        app.Provider.Continue.TrySetResult(); await run;
+    }
+
     private static DateTimeOffset Date(int month, int day) => new(2026, month, day, 0, 0, 0, DateRange.Offset);
 
     private sealed class SyntheticSettingsStore : IAiSettingsStore
@@ -587,6 +677,7 @@ public sealed class AiViewModelTests
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Continue { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public IAiProvider GetProvider(AiProtocolKind protocol) { Protocol = protocol; return this; }
+        public List<string>? CustomDeltas { get; set; }
         public async IAsyncEnumerable<AiProviderEvent> StreamAsync(AiProviderSettings settings, AiProviderRequest request,
             [EnumeratorCancellation] CancellationToken cancellationToken = default)
         {
@@ -594,6 +685,18 @@ public sealed class AiViewModelTests
             var match = System.Text.RegularExpressions.Regex.Match(request.UserPrompt, "\"refId\"\\s*:\\s*\"(M[0-9]{6})\"");
             string refId = match.Success ? match.Groups[1].Value : "M000001";
             using var registration = cancellationToken.Register(() => ObservedCancellation = true);
+            if (CustomDeltas is { } custom)
+            {
+                foreach (string delta in custom) yield return AiProviderEvent.Delta(delta);
+                Started.TrySetResult();
+                if (Pause)
+                {
+                    await Continue.Task;
+                    if (cancellationToken.IsCancellationRequested) { yield return AiProviderEvent.Delta("LATE-DELTA"); yield break; }
+                }
+                yield return AiProviderEvent.Finish(AiProviderFinishReason.Completed);
+                yield break;
+            }
             yield return AiProviderEvent.Delta($"主题：合成回答 [{refId}]\n");
             Started.TrySetResult();
             if (Pause)

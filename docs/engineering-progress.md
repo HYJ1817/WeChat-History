@@ -102,9 +102,38 @@ B2 对 legacy 约 156×、对 B1 约 41×，仅为该合成 fixture 的 helper �
 
 剩余可行空间是**有界内存投影缓存**：以（分片快照 generation, relative, table, physical_rowid）为键缓存已投影行的预过滤输入；键绑定快照签名使数据变化自动失效；必须计入 A/B3 共用的 32 MiB 查询缓存账本并保持淘汰优先级最低（缓存只加速，不饿死正在进行的查询），因此大结果集自然退化为现有行为。设计风险与账本挤占的量化评估尚未完成，本阶段未写实现代码。
 
+## 第三阶段 A：流式 AI 结果缓冲
+
+已完成的行为改造：
+
+- `AiAssistantViewModel` 不再对每个流式 delta 重建不可变字符串。新组件 `AiDraftTextBuffer` 以 `StringBuilder` 摊还追加；首条 delta 立即上屏，后续 delta 由唯一 100 ms 窗口定时器合并发布，UI 每次重绘只复制一次当前前缀。
+- 复制、保存 Markdown、取消、来源失效、配置变化和关闭前，已接受的尾部先完整刷入展示文本；取消后保留的文字仍标注为未完成草稿。定时器回调经代次票据失效，已排队旧回调不能覆盖核验后的最终结果或清空后的界面。
+- 核验成功的终态文本始终来自 `outcome.Result.PlainText`（含段落规范化），缓冲只影响流式期间的展示路径。
+
+### 可复现基准（合成 CPU helper，不含 UI 渲染 / IPC / 网络）
+
+```powershell
+.tools\dotnet\dotnet.exe run --project scripts\benchmarks\AiDraftBuffer\AiDraftBuffer.csproj -c Release --no-launch-profile -- artifacts\draft-benchmark.json
+```
+
+10,000 个 100 UTF-16 字符 delta（合计 1,000,000 字符），手工时钟每 100 个 delta 推进一个 100 ms 窗口，5 次交替中位数；两路径输出 SHA-256 完全一致：
+
+| 路径 | 中位耗时 | 线程累计分配 | 发布次数 |
+|---|---:|---:|---:|
+| 逐段不可变字符串拼接 | 1,763.8 ms | 10,001,239,776 B | 10,000 |
+| 缓冲 + 时间窗合并发布 | 29.0 ms | 105,448,464 B | 101 |
+
+约 60.9× 的 CPU 耗时差异与约 94.8× 的累计分配差异仅反映该 helper；不能推算端到端 UI 帧率或真实模型吞吐。完整字符串快照仍按每个可见刷新复制一次前缀，这是刻意的正确性取舍。
+
+### 验证
+
+- 失败先行：6 个新行为用例在实现前全部失败（复制/保存丢尾、短回答停在首段、四种停止路径丢尾），实现后全部转绿。
+- 可控时钟验证：100 ms 窗口内 1,000 个 delta 仅发布一次；非 BMP 字符按 UTF-16 代码单元计数；超预算拒绝追加；已 dispose 的排队回调无法复活文本；过期代次不冲刷新尾部；显式停止保留先前已接受文本。
+- Python 全套：470/470。Native 全套：758/758（新增 7 项）。WinUI x64 Debug 编译：0 警告、0 错误。
+- 证据目录：`artifacts/engineering-stream-buffer-final`（status/logs/trx）与 `artifacts/engineering-stream-buffer/benchmark-report.json`。
+
 ## 后续阶段
 
 1. 按上述冻结设计评估并实现跨查询投影缓存（含账本集成与淘汰测试），或量化后明确放弃。
-2. 流式 UI 的二次拷贝（AiAssistantViewModel 逐段字符串拼接）与显示缓冲。
-3. 按职责合并消息身份、投影与 UI 状态，衡量实际代码减少量。审计口径自有生产代码 21,501 行；目前未实现减半，也不以移动 vendor、删除测试或压缩排版计数。
-4. 完成 DPI / IME / 可访问性与正式打包验收（`Publish.ps1` 已用 `--collect-submodules wechat_memory` 自动包含新增模块，需以真实打包验证为准）。真实微信、真实 AI 服务和干净机器另需实测，不能用合成测试代替。
+2. 按职责合并消息身份、投影与 UI 状态，衡量实际代码减少量。审计口径自有生产代码 21,501 行；目前未实现减半，也不以移动 vendor、删除测试或压缩排版计数。
+3. 完成 DPI / IME / 可访问性与正式打包验收（`Publish.ps1` 已用 `--collect-submodules wechat_memory` 自动包含新增模块，需以真实打包验证为准）。真实微信、真实 AI 服务和干净机器另需实测，不能用合成测试代替。
