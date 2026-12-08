@@ -1738,7 +1738,11 @@ function Configure([int]$protocol,[bool]$allProfiles=$false,[string]$context='10
     $save=ById $dialog 'AiSaveSettingsButton';if(-not $save){$save=@(All $dialog $CT::Button | Where-Object {$_.Current.Name -eq '保存设置'})[0]}
     Invoke-Element $save
     Wait-Observation { @(Get-SettingsDialogCandidates).Count -eq 0 } 15 'settings saved through dialog' | Out-Null
-    Assert ((Text 'AiFeedback') -match '已保存') ('Settings were not saved: '+(Text 'AiFeedback'))
+    # The dialog closes in the same logical save action, but UIA property
+    # invalidation of the feedback text is a separate frame. Poll instead of a
+    # single-frame snapshot read, consistent with every other feedback wait here.
+    $feedback = Wait-Observation { $value = Text 'AiFeedback'; if ($value -match '已保存') { $value } else { $null } } 10 'save feedback text'
+    Assert ($null -ne $feedback) ('Settings were not saved: '+(Text 'AiFeedback'))
 }
 function Open-SettingsDialog {
     Click 'AiSettingsButton'
@@ -1749,7 +1753,8 @@ function Save-SettingsDialog($dialog) {
     if(-not $save){$save=@(All $dialog $CT::Button|Where-Object {$_.Current.Name -eq '保存设置'})[0]}
     Show-Element $save;Invoke-Element $save
     Wait-Observation { @(Get-SettingsDialogCandidates).Count -eq 0 } 15 'settings saved through actual dialog' | Out-Null
-    Assert ((Text 'AiFeedback') -match '已保存') 'Actual settings save did not complete'
+    $feedback = Wait-Observation { $value = Text 'AiFeedback'; if ($value -match '已保存') { $value } else { $null } } 10 'actual save feedback text'
+    Assert ($null -ne $feedback) 'Actual settings save did not complete'
 }
 function Edit-Value($element) {
     Assert ($null -ne $element) 'Missing editable setting'
