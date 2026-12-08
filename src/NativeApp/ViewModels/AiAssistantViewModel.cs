@@ -119,6 +119,7 @@ public sealed class AiAssistantViewModel : ObservableObject
     private int activeProtocolIndex, scopeModeIndex;
     private DateTimeOffset? startDate, endDate;
     private string question = "", text = "", status = "选择范围后先在本机准备，确认前不会请求模型。", feedback = "";
+    private AiDraftTextBuffer? activeDraft;
     private string coverage = "", markdown = "";
     private AiRunState state = AiRunState.Idle;
     private bool resultNavigationValid;
@@ -482,6 +483,11 @@ public sealed class AiAssistantViewModel : ObservableObject
         long currentGeneration = generation, epoch = browser.SourceEpoch, revision = configRevision;
         AiWorkflowGuard ReadCurrent() => ReadGuard(worker);
         using var cts = new CancellationTokenSource(); operationCancellation = cts;
+        AiWorkflowUpdate? latestUpdate = null;
+        using var draft = new AiDraftTextBuffer(AiBudgets.MaxResultChars, enqueue, value => ResultText = value,
+            () => Current(currentGeneration, epoch, revision, worker) && !stopping && !cts.IsCancellationRequested &&
+                latestUpdate is { } update && workflow.CanApplyUpdate(update, ReadCurrent()));
+        activeDraft = draft;
         IsWorking = true; stopping = false; State = AiRunState.Running; Status = "正在分析；当前显示的是未完成草稿。";
         try
         {
@@ -492,8 +498,8 @@ public sealed class AiAssistantViewModel : ObservableObject
                 State = update.Progress.State; Status = update.Progress.Message;
                 if (!update.IsIntermediate && update.TextDelta.Length > 0)
                 {
-                    if (ResultText.Length + (long)update.TextDelta.Length > AiBudgets.MaxResultChars) { Cancel(); return; }
-                    ResultText += update.TextDelta;
+                    latestUpdate = update;
+                    if (!draft.TryAppend(update.TextDelta)) { Cancel(); return; }
                 }
                 CoverageText = $"请求 {update.Progress.ProcessedRequests}/{update.Progress.PlannedRequests}；消息 {update.Progress.ProcessedMessages}/{update.Progress.TotalMessages}。临时草稿尚未验证；用量未知。";
             }));
@@ -501,6 +507,8 @@ public sealed class AiAssistantViewModel : ObservableObject
             if (SameOperation(currentGeneration, epoch, revision) && !IsCurrentWorker(worker))
             { InvalidateSource(); return; }
             if (!Current(currentGeneration, epoch, revision, worker) || !workflow.IsCurrent(outcome.RunId, ReadCurrent())) return;
+            draft.Dispose(); // Invalidate timer callbacks before committing the verified final text.
+            if (ReferenceEquals(activeDraft, draft)) activeDraft = null;
             result = outcome.Result; ResultText = outcome.Result.PlainText;
             var ledger = outcome.Coverage;
             bool complete = result.IsComplete && result.State == AiRunState.Completed && !result.OutputTruncated &&
@@ -527,6 +535,11 @@ public sealed class AiAssistantViewModel : ObservableObject
         }
         finally
         {
+            if (ReferenceEquals(activeDraft, draft))
+            {
+                activeDraft = null;
+                draft.FlushAccepted();
+            }
             if (ReferenceEquals(operationCancellation, cts)) operationCancellation = null;
             IsWorking = false; stopping = false; Flags();
         }
@@ -550,8 +563,14 @@ public sealed class AiAssistantViewModel : ObservableObject
         epoch == browser.SourceEpoch && revision == configRevision;
     private bool Current(long run, long epoch, long revision, IWorkerRequestClient worker) =>
         SameOperation(run, epoch, revision) && browser.Available && IsCurrentWorker(worker);
+    private void StopDraft()
+    {
+        var previous = activeDraft; activeDraft = null;
+        previous?.FlushAccepted(); previous?.Dispose();
+    }
     public void Cancel()
     {
+        StopDraft();
         ++generation; plan = null; workflow.Cancel(); operationCancellation?.Cancel();
         stopping = IsWorking; State = AiRunState.Cancelled;
         Status = IsWorking ? "正在结束当前本地读取／停止接收；已有文字仅为草稿。已发送的数据无法撤回。" : "已取消；已有文字仅为未完成草稿。";
@@ -559,6 +578,7 @@ public sealed class AiAssistantViewModel : ObservableObject
     }
     private void Revoke(string reason, bool releaseScope)
     {
+        StopDraft();
         ++generation; plan = null; workflow.Invalidate(); operationCancellation?.Cancel(); stopping = IsWorking;
         if (State != AiRunState.Idle || IsWorking || HasResult) { State = AiRunState.Stale; Status = reason; }
         if (releaseScope) QueueDropScope();
@@ -638,12 +658,17 @@ public sealed class AiAssistantViewModel : ObservableObject
         }
         finally { clearing = false; Flags(); }
     }
-    public string CopyText() => HasResult ? (State == AiRunState.Completed ? "" : "【未完成／失效草稿】\n") + ResultText : "";
+    public string CopyText()
+    {
+        activeDraft?.FlushAccepted();
+        return HasResult ? (State == AiRunState.Completed ? "" : "【未完成／失效草稿】\n") + ResultText : "";
+    }
     public void ReportCopy(bool success) => Feedback = success ? "已复制 AI 结果。" : "复制未完成，请重试。";
     public void ReportSaveCancelled() => Feedback = "已取消保存；没有写入文件。";
     public void ReportSaveFailure() => Feedback = "无法安全保存 Markdown，请检查目标位置与写入权限。";
     public async Task<bool> SaveResultAsync(string path, bool overwriteConfirmed)
     {
+        activeDraft?.FlushAccepted();
         if (!HasResult) { Feedback = "没有可保存的结果。"; return false; }
         CacheMarkdown();
         if (markdown.Length == 0) { Feedback = "没有可安全导出的结果。"; return false; }
@@ -653,6 +678,7 @@ public sealed class AiAssistantViewModel : ObservableObject
     }
     private void CacheMarkdown()
     {
+        activeDraft?.FlushAccepted();
         if (!HasResult || scope is null) return;
         try
         {
