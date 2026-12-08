@@ -228,11 +228,18 @@ def _generation_fingerprint(generations: Any) -> str:
 
 
 def _snippet(content: str, needle: str) -> str:
-    # Matching always happens on the full canonical text before this clipping.
-    # casefold can expand characters; the approximate display position is not
-    # used as a locator or as proof of a match.
+    # Match offsets belong to the folded string. Map only the prefix needed
+    # back to Unicode scalar positions; casefold may expand one scalar to many.
     folded_position = content.casefold().find(needle)
-    start = max(0, min(len(content), folded_position) - 60) if folded_position >= 0 else 0
+    original_position = 0
+    if folded_position > 0:
+        folded_offset = 0
+        for index, char in enumerate(content):
+            folded_offset += len(char.casefold())
+            if folded_offset > folded_position:
+                original_position = index
+                break
+    start = max(0, original_position - 60)
     text = content[start:start + SNIPPET_CHARACTERS]
     return ("…" if start else "") + text + ("…" if start + len(text) < len(content) else "")
 

@@ -443,8 +443,8 @@ class ImageTests(ExportTestCase):
         copied = (markdown_path.parent / relative).resolve()
         self.assertTrue(copied.is_file())
         self.assertEqual(copied.read_bytes(), source.read_bytes())
-        self.assertEqual(copied.parent, self.folder / "带图_assets")
-        self.assertEqual(markdown_result.assets_dir, self.folder / "带图_assets")
+        self.assertEqual(copied.parent, self.folder / "带图.md_assets")
+        self.assertEqual(markdown_result.assets_dir, self.folder / "带图.md_assets")
         # A malicious-looking id must not escape the assets directory.
         self.assertEqual(copied.parent, markdown_result.assets_dir.resolve())
         self.assertFalse((self.folder / "evil").exists())
@@ -457,7 +457,7 @@ class ImageTests(ExportTestCase):
         self.assertFalse(Path(exported["content"]).is_absolute())
         self.assertTrue((json_path.parent / exported["content"]).is_file())
         self.assertNotIn("audio_path", exported)
-        self.assertEqual(json_result.assets_dir, self.folder / "带图_assets")
+        self.assertEqual(json_result.assets_dir, self.folder / "带图.json_assets")
 
     def test_missing_image_becomes_placeholder(self):
         conversation = make_conversation()
@@ -469,7 +469,7 @@ class ImageTests(ExportTestCase):
         self.assertIn("_[图片不可读]_", markdown)
         self.assertNotIn("![图片]", markdown)
         self.assertIsNone(result.assets_dir)
-        self.assertFalse((self.folder / "缺失_assets").exists())
+        self.assertFalse((self.folder / "缺失.md_assets").exists())
 
         json_path = self.folder / "缺失.json"
         result = export_conversation(conversation, [message], json_path, "json")
@@ -506,7 +506,7 @@ class ImageTests(ExportTestCase):
         self.assertNotIn("![图片]", markdown)
         self.assertNotIn("这段转写不应出现", markdown)
         self.assertIsNone(result.assets_dir)
-        self.assertFalse((self.folder / "关闭媒体_assets").exists())
+        self.assertFalse((self.folder / "关闭媒体.md_assets").exists())
 
         json_path = self.folder / "关闭媒体.json"
         export_conversation(

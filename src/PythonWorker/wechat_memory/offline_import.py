@@ -142,13 +142,15 @@ def _optional_duration(raw: dict[str, Any]) -> int | None:
     return value
 
 
-def _parse_message(raw: Any, conversation_id: str, *, allow_naive: bool, seen_ids: set[str]) -> JsonMessage:
+def _parse_message(raw: Any, conversation_id: str, *, allow_naive: bool, seen_ids: set[str],
+                   version: int = 1) -> JsonMessage:
     if not isinstance(raw, dict):
         raise OfflineImportError("SOURCE_INVALID", "消息条目必须是 JSON 对象。")
     message_id = _identifier(raw, "id", "消息")
-    if message_id in seen_ids:
-        raise OfflineImportError("SOURCE_INVALID", "同一会话内的消息 id 不能重复。")
-    seen_ids.add(message_id)
+    record_id = message_id if version == 1 else _identifier(raw, "archive_id", "消息")
+    if record_id in seen_ids:
+        raise OfflineImportError("SOURCE_INVALID", "同一会话内的归档记录标识不能重复。")
+    seen_ids.add(record_id)
     kind = raw.get("type")
     if not isinstance(kind, str) or kind not in _MESSAGE_KINDS:
         raise OfflineImportError("SOURCE_INVALID", "消息 type 无效。")
@@ -174,7 +176,8 @@ def _parse_message(raw: Any, conversation_id: str, *, allow_naive: bool, seen_id
     )
 
 
-def _parse_conversation(raw: Any, seen_ids: set[str], *, allow_naive: bool, total: list[int]) -> JsonConversation:
+def _parse_conversation(raw: Any, seen_ids: set[str], *, allow_naive: bool, total: list[int],
+                        version: int = 1) -> JsonConversation:
     if not isinstance(raw, dict):
         raise OfflineImportError("SOURCE_INVALID", "会话条目必须是 JSON 对象。")
     conversation_id = _identifier(raw, "id", "会话")
@@ -194,7 +197,8 @@ def _parse_conversation(raw: Any, seen_ids: set[str], *, allow_naive: bool, tota
         total[0] += 1
         if total[0] > MAX_MESSAGES:
             raise OfflineImportError("SOURCE_TOO_LARGE", "消息总数超过 200000 条上限。")
-        messages.append(_parse_message(raw_message, conversation_id, allow_naive=allow_naive, seen_ids=message_ids))
+        messages.append(_parse_message(raw_message, conversation_id, allow_naive=allow_naive,
+                                       seen_ids=message_ids, version=version))
     messages.sort(key=lambda item: item.timestamp)
     return JsonConversation(conversation_id, title, kind, tuple(messages))
 
@@ -257,9 +261,9 @@ def load_json_file(path: str | Path, *, allow_naive_timestamps: bool = True) -> 
         raise OfflineImportError("SOURCE_INVALID", "JSON 顶层结构必须是对象。")
     version = payload.get("version")
     if isinstance(version, bool) or not isinstance(version, int):
-        raise OfflineImportError("SOURCE_INVALID", "JSON version 必须是整数 1。")
-    if version != 1:
-        raise OfflineImportError("SOURCE_UNSUPPORTED", "不支持此 JSON 版本；当前仅支持 version 1。")
+        raise OfflineImportError("SOURCE_INVALID", "JSON version 必须是整数 1 或 2。")
+    if version not in (1, 2):
+        raise OfflineImportError("SOURCE_UNSUPPORTED", "不支持此 JSON 版本；当前支持 version 1 和 2。")
     entries = payload.get("conversations")
     if not isinstance(entries, list):
         raise OfflineImportError("SOURCE_INVALID", "JSON 缺少 conversations 数组。")
@@ -268,10 +272,10 @@ def load_json_file(path: str | Path, *, allow_naive_timestamps: bool = True) -> 
     seen_ids: set[str] = set()
     total = [0]
     conversations = tuple(
-        _parse_conversation(entry, seen_ids, allow_naive=allow_naive_timestamps, total=total)
+        _parse_conversation(entry, seen_ids, allow_naive=allow_naive_timestamps, total=total, version=version)
         for entry in entries
     )
-    schema = "wechat-memory-json-v1" if "notice" not in payload else "demo-json-v1"
+    schema = f"wechat-memory-json-v{version}" if version == 2 or "notice" not in payload else "demo-json-v1"
     return ImportedJson(conversations, schema, total[0])
 
 

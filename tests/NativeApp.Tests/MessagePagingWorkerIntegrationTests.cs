@@ -171,6 +171,42 @@ public sealed class MessagePagingWorkerIntegrationTests
         Assert.False(vm.CanLoadMore);
     }
 
+    [Fact]
+    public async Task VersionTwoArchiveImportsBrowsesAndExportsRepeatedPublicIdsWithoutLoss()
+    {
+        await using var peer = new RealPeer(syntheticWechat: false);
+        await using var vm = new MainViewModel(action => action(), peer.Start, true, (_, _) => { });
+        await vm.InitializeAsync();
+        string archive = Path.Combine(peer.Root, "archive-v2.json");
+        await File.WriteAllTextAsync(archive, JsonSerializer.Serialize(new
+        {
+            version = 2,
+            conversations = new[] { new
+            {
+                id = "c", name = "Synthetic archive", kind = "direct",
+                messages = Enumerable.Range(0, 2).Select(i => new
+                {
+                    id = "repeated", archive_id = "record-" + i, sender = "Synthetic", type = "text",
+                    content = "record-" + i, timestamp = "2026-01-01T00:00:00Z",
+                }),
+            } },
+        }));
+        await vm.ImportJsonAsync(archive);
+        Assert.Equal("", vm.Error);
+        Assert.True(vm.IsOfflineMode);
+        Assert.Equal(2, vm.Messages.Count);
+        Assert.All(vm.Messages, message => Assert.Equal("repeated", message.Id));
+        Assert.Equal(new[] { "record-0", "record-1" }, vm.Messages.Select(message => message.Content).OrderBy(text => text));
+        string exported = Path.Combine(peer.Root, "roundtrip.json");
+        await vm.ExportAsync(exported, "json", false);
+        Assert.Equal("", vm.Error);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(exported));
+        Assert.Equal(2, document.RootElement.GetProperty("version").GetInt32());
+        await vm.ImportJsonAsync(exported);
+        Assert.Equal("", vm.Error);
+        Assert.Equal(2, vm.Messages.Count);
+    }
+
     private sealed class RealPeer : IAsyncDisposable
     {
         public string Root { get; } = Path.Combine(Path.GetTempPath(), "wechat-native-b2-real-" + Guid.NewGuid().ToString("N"));

@@ -663,6 +663,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (result.ConversationCount < 0 || result.MessageCount < 0 ||
             !string.Equals(result.Source, "offline", StringComparison.Ordinal) ||
             !string.Equals(result.Schema, "wechat-memory-json-v1", StringComparison.Ordinal) &&
+            !string.Equals(result.Schema, "wechat-memory-json-v2", StringComparison.Ordinal) &&
             !string.Equals(result.Schema, "demo-json-v1", StringComparison.Ordinal))
             throw new WorkerException("PROTOCOL_ERROR", "工作进程返回了不兼容的离线数据源结果。");
 

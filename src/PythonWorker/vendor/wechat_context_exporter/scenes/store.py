@@ -14,6 +14,7 @@ import json
 import os
 from pathlib import Path
 
+from ..file_io import path_lock, write_text_atomic
 from .catalog import BUILTIN_SCENES, BUILTIN_BY_ID
 from .models import Scene, SceneError
 
@@ -59,19 +60,21 @@ class SceneStore:
 
     def save(self, scene: Scene) -> Scene:
         """Insert or replace a scene in the user file."""
-        scenes = {item.id: item for item in self._load()}
-        scenes[scene.id] = scene
-        self._write(list(scenes.values()))
+        with path_lock(self.path):
+            scenes = {item.id: item for item in self._load()}
+            scenes[scene.id] = scene
+            self._write(list(scenes.values()))
         return scene
 
     def delete(self, scene_id: str) -> bool:
         """Drop a user scene; deleting a built-in override restores the built-in."""
-        scenes = self._load()
-        kept = [scene for scene in scenes if scene.id != scene_id]
-        if len(kept) == len(scenes):
-            return False
-        self._write(kept)
-        return True
+        with path_lock(self.path):
+            scenes = self._load()
+            kept = [scene for scene in scenes if scene.id != scene_id]
+            if len(kept) == len(scenes):
+                return False
+            self._write(kept)
+            return True
 
     # -- internals -------------------------------------------------------
 
@@ -102,12 +105,7 @@ class SceneStore:
             "schema_version": SCENES_SCHEMA_VERSION,
             "scenes": [scene.to_dict() for scene in scenes],
         }
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = self.path.with_name(f"{self.path.name}.tmp")
-        temporary.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-        )
-        os.replace(temporary, self.path)
+        write_text_atomic(self.path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
 
 __all__ = ["BUILTIN_BY_ID", "BUILTIN_SCENES", "SceneStore", "default_scene_path"]

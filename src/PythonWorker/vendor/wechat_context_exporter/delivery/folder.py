@@ -4,8 +4,10 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
+from ..file_io import publish_file
 from .base import (
     DeliveryError,
     DeliveryRequest,
@@ -48,7 +50,19 @@ class FolderDelivery:
         try:
             copied = copy_artifacts(request.job, destination)
             if request.prompt:
-                (destination / PROMPT_FILENAME).write_text(request.prompt, encoding="utf-8")
+                target = destination / PROMPT_FILENAME
+                data = request.prompt.encode("utf-8")
+                with tempfile.NamedTemporaryFile(dir=destination, prefix=".wechat-prompt-", delete=False) as stream:
+                    staged = Path(stream.name)
+                    stream.write(data)
+                try:
+                    try:
+                        publish_file(staged, target, overwrite=False)
+                    except FileExistsError:
+                        if target.read_bytes() != data:
+                            raise DeliveryError("delivery would replace an existing prompt") from None
+                finally:
+                    staged.unlink(missing_ok=True)
         except OSError as exc:
             raise DeliveryError(f"cannot write to {destination}: {exc}") from exc
 

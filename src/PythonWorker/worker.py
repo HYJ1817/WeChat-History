@@ -53,6 +53,7 @@ from wechat_context_exporter.models import (  # noqa: E402
     MessageType,
 )
 from wechat_context_exporter.text_exporters import export_json, export_markdown  # noqa: E402
+from wechat_context_exporter.file_io import publish_file  # noqa: E402
 from wechat_memory.global_search import (  # noqa: E402
     KEYWORD_SESSION_PREFIX, MAX_QUERY_BYTES, SOFT_DEADLINE_SECONDS,
     KeywordPageCache, KeywordSearchCriteria, SearchCache, SearchDocument, SearchError,
@@ -1634,7 +1635,9 @@ def _write_atomic(conversation: DemoConversation, selected: list[DemoMessage], o
             )
         else:
             _empty_markdown(export_conversation, temp_name)
-        os.replace(temp_name, output)
+        publish_file(Path(temp_name), output, overwrite=overwrite)
+    except FileExistsError:
+        raise WorkerError("OUTPUT_EXISTS", "输出文件已存在。请确认覆盖或选择其他位置。") from None
     except OSError:
         raise WorkerError("EXPORT_FAILED", "写入 Markdown 文件失败。") from None
     finally:
@@ -1684,7 +1687,9 @@ def _write_models_atomic(conversation: Conversation, messages: list[Message],
         raise WorkerError("OUTPUT_NOT_WRITABLE", "输出位置不可写。") from None
     try:
         _empty_markdown(conversation, temp_name)
-        os.replace(temp_name, output)
+        publish_file(Path(temp_name), output, overwrite=overwrite)
+    except FileExistsError:
+        raise WorkerError("OUTPUT_EXISTS", "输出文件已存在。请确认覆盖或选择其他位置。") from None
     except OSError:
         raise WorkerError("EXPORT_FAILED", "写入 Markdown 文件失败。") from None
     finally:
@@ -2325,6 +2330,31 @@ def _progress(request_id: str, current: int, total: int, label: str) -> dict[str
             "type": "progress", "current": current, "total": total, "label": label}
 
 
+def _request_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise WorkerError("INVALID_JSON", "请求 JSON 不能包含重复字段。")
+        result[key] = value
+    return result
+
+
+def _reject_request_constant(value: str) -> Any:
+    raise WorkerError("INVALID_JSON", "请求 JSON 不能包含非有限数值。")
+
+
+def _valid_request_strings(value: Any) -> None:
+    if isinstance(value, str):
+        value.encode("utf-8", errors="strict")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _valid_request_strings(key)
+            _valid_request_strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            _valid_request_strings(item)
+
+
 def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
           jobs_dir: str | None = None, scenes_file: str | None = None,
           model_root: str | None = None) -> int:
@@ -2340,26 +2370,29 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                 first_request = False
                 if line.startswith(b"\xef\xbb\xbf"):
                     line = line[3:]
-            if len(line) > MAX_REQUEST_BYTES and not line.endswith(b"\n"):
-                while True:
-                    extra = stream_in.readline(MAX_REQUEST_BYTES + 1)
-                    if not extra or extra.endswith(b"\n"):
-                        break
+            if len(line) > MAX_REQUEST_BYTES:
+                if not line.endswith(b"\n"):
+                    while True:
+                        extra = stream_in.readline(MAX_REQUEST_BYTES + 1)
+                        if not extra or extra.endswith(b"\n"):
+                            break
                 _write(stream_out, _failure(None, "INVALID_REQUEST", "请求超过 1 MiB 上限。"))
                 continue
 
             request_id: str | None = None
             try:
                 try:
-                    payload = json.loads(line.decode("utf-8"))
-                except (UnicodeDecodeError, json.JSONDecodeError):
+                    payload = json.loads(line.decode("utf-8"), object_pairs_hook=_request_object,
+                                         parse_constant=_reject_request_constant)
+                    _valid_request_strings(payload)
+                except (UnicodeError, ValueError, RecursionError):
                     raise WorkerError("INVALID_JSON", "请求不是有效的 UTF-8 JSON。") from None
                 if not isinstance(payload, dict):
                     raise WorkerError("INVALID_REQUEST", "请求必须是 JSON 对象。")
                 candidate = payload.get("requestId")
                 if isinstance(candidate, str) and candidate.strip():
                     request_id = candidate
-                if payload.get("protocolVersion") != PROTOCOL_VERSION:
+                if type(payload.get("protocolVersion")) is not int or payload["protocolVersion"] != PROTOCOL_VERSION:
                     raise WorkerError("PROTOCOL_MISMATCH", "protocolVersion 必须为 1。")
                 if payload.get("type") != "request":
                     raise WorkerError("INVALID_REQUEST", "type 必须为 request。")

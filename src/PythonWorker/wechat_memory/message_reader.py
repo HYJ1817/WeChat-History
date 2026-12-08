@@ -294,14 +294,14 @@ class SQLiteShardReader:
             if location_relation > 0:
                 return f"{raw_time}>=?", [ceil_time]
             if divisible:
-                return f"({raw_time}>? OR ({raw_time}=? AND {rowid}>?))", [floor_time, floor_time, boundary_rowid]
+                return f"({raw_time}>=? AND ({raw_time}>? OR ({raw_time}=? AND {rowid}>?)))", [floor_time, floor_time, floor_time, boundary_rowid]
             return f"{raw_time}>?", [floor_time]
         if location_relation < 0:
             return f"{raw_time}<=?", [floor_time]
         if location_relation > 0:
             return f"{raw_time}<?", [ceil_time]
         if divisible:
-            return f"({raw_time}<? OR ({raw_time}=? AND {rowid}<?))", [ceil_time, floor_time, boundary_rowid]
+            return f"({raw_time}<=? AND ({raw_time}<? OR ({raw_time}=? AND {rowid}<?)))", [ceil_time, ceil_time, floor_time, boundary_rowid]
         return f"{raw_time}<?", [ceil_time]
 
     def iter_rows(
