@@ -132,8 +132,28 @@ B2 对 legacy 约 156×、对 B1 约 41×，仅为该合成 fixture 的 helper �
 - Python 全套：470/470。Native 全套：758/758（新增 7 项）。WinUI x64 Debug 编译：0 警告、0 错误。
 - 证据目录：`artifacts/engineering-stream-buffer-final`（status/logs/trx）与 `artifacts/engineering-stream-buffer/benchmark-report.json`。
 
+## 跨查询投影缓存：定量预评估后放弃（2026-12-08）
+
+`scripts/Evaluate-ProjectionCache.py` 在 100k 行合成夹具上测量（证据：`artifacts/eval-projectioncache-100k.json`；20k 冒烟 `artifacts/eval-projectioncache-smoke.json`）：
+
+- 单次全量扫描 3,922.8 ms 中 `_row_to_message`（transform，缓存命中唯一能跳过的完整转换）占 2,817.2 ms（**71.8%**）；其中 appmsg 解析 982.3 ms、解码 188.0 ms（均在 transform 内部，不可相加）。SQL 行迭代 503.8 ms 无论如何不能跳过——缓存不改变逐行读取的正确性语义。
+- 明文行均值 138.9 UTF-8 字节（p90 161）：32 MiB 账本里 16 MiB 份额仅容约 **49,501 行投影**（含对象固定开销），小于一个 100k 行会话的扫描量。
+- **决定性事实：对容量小于扫描量的循环全量扫描，朴素 LRU 重扫命中率为 0**（复用距离恒大于容量；LRU 逐出的恰是下一轮最先需要的行）。冻结设计要求投影缓存"淘汰优先级最低"，正是 LRU 行为——按冻结设计实现的东西在最贵的场景（大结果集重扫）下命中率为零。
+- 若改成扫描抵抗保留策略，16 MiB 下理想命中 49.5%、节省 35.5% 扫描延迟；但这推翻冻结设计另行设计，且收益仍依赖合成数据无法测量的真实重扫频率（同一用户多常在缓存未被逐出前重扫同一覆盖范围）。
+
+预注册裁决规则（测量前冻结于脚本内）："16 MiB 下理想节省 ≥ 20% 且容量覆盖扫描量才实现"。容量条件不满足（49,501 < 100,000），裁决**放弃实现**。记录保留：若未来出现真实重扫频率证据，已测得上限是扫描抵抗策略 16 MiB 节省 35.5%、24 MiB 节省 53.3%；任何重启必须先回答驱逐策略与账本挤占问题，而不是直接写代码。
+
 ## 后续阶段
 
-1. 按上述冻结设计评估并实现跨查询投影缓存（含账本集成与淘汰测试），或量化后明确放弃。
-2. 按职责合并消息身份、投影与 UI 状态，衡量实际代码减少量。审计口径自有生产代码 21,501 行；目前未实现减半，也不以移动 vendor、删除测试或压缩排版计数。
-3. 完成 DPI / IME / 可访问性与正式打包验收（`Publish.ps1` 已用 `--collect-submodules wechat_memory` 自动包含新增模块，需以真实打包验证为准）。真实微信、真实 AI 服务和干净机器另需实测，不能用合成测试代替。
+1. ~~跨查询投影缓存~~：已量化放弃（见上节）。
+2. 按职责合并消息身份、投影与 UI 状态，衡量实际代码减少量。审计口径自有生产代码 21,501 行（当前 22,015）；目前未实现减半，也不以移动 vendor、删除测试或压缩排版计数。
+3. 完成 DPI / IME / 可访问性验收。~~正式打包验收~~：已完成（见下节）。真实微信、真实 AI 服务和干净机器另需实测，不能用合成测试代替。
+
+## 正式打包验收（2026-12-08）
+
+产物 `artifacts/publish-20261208/微信记忆App`（1,079 文件 / 675.6 MB）：
+
+- 首次打包被 fail-closed 校验正确拒绝：`core.autocrlf=true` 把 `LICENSES/nuget` 28 个法律文件 LF→CRLF，字节与 provenance 记录不符。修复链：`.gitattributes` `LICENSES/** -text` + 从已验证副本恢复字节（48/48 通过）+ `release_tooling.py check-nuget-licenses` + 回归测试（76/76），PR #7 合并。
+- AI 打包 worker 冒烟 15/15 ×2；新增 `scripts/Probe-PackagedMessageBody.py` 验证打包 exe 正文分块协议 **17/17**（多轮 nextOffset 精确还原、篡改 hash/token 拒绝、越界 offset、path 走私、自然退出）。
+- 禁带项独立复核零命中；LICENSES 254 文件含 nuspec；FFmpeg sha256 与 BUILD-INFO 字节级一致。
+- 已知边界：`-SkipDependencyInstall/-SkipSmokeTest` 继承启动参数，冒烟事后对同一未变产物补跑；干净机器/真实微信/真实 AI 不可替代。

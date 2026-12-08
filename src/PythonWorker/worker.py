@@ -353,12 +353,6 @@ def _require_search_source(payload: dict[str, Any], context: Context) -> str:
     return source
 
 
-def _checked_source(payload: dict[str, Any], context: Context) -> str:
-    if _source_kind(payload) != "demo":
-        raise WorkerError("SOURCE_NOT_FOUND", "此命令只适用于演示数据源。")
-    return context.demo_path
-
-
 def _offline_conversations(context: Context):
     if context.offline is None:
         raise WorkerError("SOURCE_NOT_FOUND", "尚未导入离线 JSON。")
@@ -687,24 +681,15 @@ def handle_list_conversations(payload: dict[str, Any], context: Context) -> dict
     query = payload.get("query")
     if query is not None and not isinstance(query, str):
         raise WorkerError("INVALID_ARGUMENT", "query 必须是字符串。")
-    if source_name == "demo":
-        conversations = load_demo(context.demo_path)
-        session_id = _activate_source(context, "demo")
-        if context.demo_search_snapshot is None:
-            context.demo_search_snapshot = tuple(conversations)
-        needle = (query or "").casefold()
-        return {
-            "sourceSessionId": session_id,
-            "items": [
-                {"id": item.id, "title": item.title, "messageCount": len(item.messages),
-                 "kind": item.kind, "countKnown": True}
-                for item in conversations
-                if not needle or needle in item.title.casefold()
-            ]
-        }
-    if source_name == "offline":
-        conversations = _offline_conversations(context)
-        session_id = _activate_source(context, "offline")
+    if source_name in ("demo", "offline"):
+        if source_name == "demo":
+            conversations = load_demo(context.demo_path)
+            session_id = _activate_source(context, "demo")
+            if context.demo_search_snapshot is None:
+                context.demo_search_snapshot = tuple(conversations)
+        else:
+            conversations = _offline_conversations(context)
+            session_id = _activate_source(context, "offline")
         needle = (query or "").casefold()
         return {
             "sourceSessionId": session_id,
@@ -741,12 +726,17 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
     order = payload.get("order", "asc")
     if order not in ("asc", "desc"):
         raise WorkerError("INVALID_ARGUMENT", "order 必须是 asc 或 desc。")
-    if source_name == "demo":
-        _activate_source(context, "demo")
-        conversations = load_demo(context.demo_path)
-        snapshot = _memory_search_conversations(context, "demo")
-        if tuple(conversations) == snapshot:
-            conversations = snapshot
+    if source_name in ("demo", "offline"):
+        _activate_source(context, source_name)
+        if source_name == "demo":
+            # Demo re-reads its file every time; rows identical to the frozen
+            # search snapshot re-bind to that snapshot so existing rowTokens stay valid.
+            conversations = load_demo(context.demo_path)
+            snapshot = _memory_search_conversations(context, "demo")
+            if tuple(conversations) == snapshot:
+                conversations = snapshot
+        else:
+            conversations = _offline_conversations(context)
         conversation = _find_demo_conversation(conversations, payload)
         selected = _filter_query(filter_messages(conversation, start, end), query)
         if order == "desc":
@@ -754,20 +744,7 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
         page = selected[offset:offset + limit]
         next_offset = offset + len(page)
         return {
-            "items": _memory_preview_json(context, "demo", conversation, page, body_preview=body_preview),
-            "total": len(selected),
-            "nextOffset": next_offset if next_offset < len(selected) else None,
-        }
-    if source_name == "offline":
-        _activate_source(context, "offline")
-        conversation = _find_demo_conversation(_offline_conversations(context), payload)
-        selected = _filter_query(filter_messages(conversation, start, end), query)
-        if order == "desc":
-            selected = list(reversed(selected))
-        page = selected[offset:offset + limit]
-        next_offset = offset + len(page)
-        return {
-            "items": _memory_preview_json(context, "offline", conversation, page, body_preview=body_preview),
+            "items": _memory_preview_json(context, source_name, conversation, page, body_preview=body_preview),
             "total": len(selected),
             "nextOffset": next_offset if next_offset < len(selected) else None,
         }
