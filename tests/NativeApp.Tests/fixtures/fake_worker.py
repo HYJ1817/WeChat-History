@@ -13,7 +13,10 @@ if mode == 'spawn':
     child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     root = os.environ.get('WECHAT_MEMORY_TEMP_ROOT')
     if root:
-        Path(root, 'child.pid').write_text(str(child.pid), encoding='ascii')
+        # Existence is the reader's readiness signal. Publish only after close.
+        pending_pid = Path(root, 'child.pid.tmp')
+        pending_pid.write_text(str(child.pid), encoding='ascii')
+        pending_pid.replace(Path(root, 'child.pid'))
 for line in sys.stdin:
     req = json.loads(line)
     if mode == 'global-search':

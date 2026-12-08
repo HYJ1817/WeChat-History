@@ -63,7 +63,8 @@ public sealed class AiResultExporter
         output.AppendLine("## 结果");
         output.AppendLine();
         var footnotes = new Dictionary<string, int>(StringComparer.Ordinal);
-        int index = 0;
+        int index = 0, measuredChars = 0;
+        long measuredBytes = 0;
         foreach (var paragraph in result.Paragraphs)
         {
             string safeText = SanitizeMarkdown(paragraph.Text);
@@ -89,7 +90,7 @@ public sealed class AiResultExporter
                 output.AppendLine();
             }
             if (++index < result.Paragraphs.Length) output.AppendLine();
-            EnsureWithinBudget(output);
+            EnsureWithinBudget(output, ref measuredChars, ref measuredBytes);
         }
 
         if (footnotes.Count > 0)
@@ -115,7 +116,7 @@ public sealed class AiResultExporter
                 output.AppendLine();
                 output.AppendLine(SanitizeMarkdown(excerpt));
                 output.AppendLine();
-                EnsureWithinBudget(output);
+                EnsureWithinBudget(output, ref measuredChars, ref measuredBytes);
             }
         }
 
@@ -242,9 +243,15 @@ public sealed class AiResultExporter
         _ => "本地数据源",
     };
 
-    private static void EnsureWithinBudget(StringBuilder builder)
+    private static void EnsureWithinBudget(StringBuilder builder, ref int measuredChars, ref long measuredBytes)
     {
-        if (builder.Length > AiBudgets.MaxExportBytes || StrictUtf8.GetByteCount(builder.ToString()) > AiBudgets.MaxExportBytes)
+        if (builder.Length > AiBudgets.MaxExportBytes)
+            throw BudgetError("Markdown 导出超过 2 MiB，未写入部分文件。");
+        // Check only the complete text appended since the previous paragraph.
+        // Re-encoding the entire accumulated document per paragraph was quadratic.
+        measuredBytes += StrictUtf8.GetByteCount(builder.ToString(measuredChars, builder.Length - measuredChars));
+        measuredChars = builder.Length;
+        if (measuredBytes > AiBudgets.MaxExportBytes)
             throw BudgetError("Markdown 导出超过 2 MiB，未写入部分文件。");
     }
 

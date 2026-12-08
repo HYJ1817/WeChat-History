@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from collections import OrderedDict
 from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -905,7 +906,7 @@ class WeChat4Source:
                 }
                 for relative, table in locations:
                     reader = readers[relative]
-                    schema = reader.inspect_table(table, check_legacy_order=False, verify_precise_order=True)
+                    schema = self._verified_schema(reader, relative, table, snapshots[relative])
                     if not schema.precise_cursor_supported:
                         raise SourceFailure(
                             "PAGE_UNSUPPORTED_SCHEMA",
@@ -1397,7 +1398,7 @@ class WeChat4Source:
                         generations[relative] = snapshot
                         readers[relative] = stack.enter_context(SQLiteShardReader(snapshot.path, deadline=deadline))
                     reader = readers[relative]
-                    schema = reader.inspect_table(table, check_legacy_order=False, verify_precise_order=True)
+                    schema = self._verified_schema(reader, relative, table, snapshot)
                     if not schema.precise_cursor_supported:
                         raise SourceFailure(
                             "PAGE_UNSUPPORTED_SCHEMA",
@@ -1576,6 +1577,25 @@ class WeChat4Source:
         if schema.rowid_column is None or not schema.integer_values or schema.mixed_timestamp_units:
             raise SourceFailure("SEARCH_UNSUPPORTED_SCHEMA", "此消息表的时间单位或唯一行身份不明确，无法完整搜索和定位。")
 
+    def _verified_schema(self, reader, relative, table, snapshot):
+        # Bound cached metadata and bind it to the complete snapshot generation.
+        # Never trust a schema from a former decrypted file at the same path.
+        cache = getattr(self, "_verified_schemas", None)
+        if cache is None:
+            self._verified_schemas = cache = OrderedDict()
+        key = (relative, table)
+        version = (snapshot.path, snapshot.generation, snapshot.signature)
+        cached = cache.get(key)
+        if cached is not None and cached[0] == version:
+            cache.move_to_end(key)
+            return cached[1]
+        schema = reader.inspect_table(table, check_legacy_order=False, verify_precise_order=True)
+        cache[key] = (version, schema)
+        cache.move_to_end(key)
+        while len(cache) > 512:
+            cache.popitem(last=False)
+        return schema
+
     def iter_search_documents(self, start: int | None, end: int | None, *, deadline: float, generations: dict):
         self._require_connected()
         if not hasattr(self._databases, "get_snapshot"):
@@ -1589,7 +1609,7 @@ class WeChat4Source:
                 with SQLiteShardReader(snapshot.path, deadline=deadline) as reader:
                     own_sender_id = reader.own_sender_id(self._own_wxid)
                     for conversation, table in tables:
-                        schema = reader.inspect_table(table)
+                        schema = self._verified_schema(reader, relative, table, snapshot)
                         self._require_search_schema(schema)
                         for row in reader.iter_rows(table, schema, start, end, precise=True):
                             yield self._search_document(conversation, relative, table, row, own_sender_id)
@@ -1629,7 +1649,7 @@ class WeChat4Source:
                     readers[relative] = reader
                     own_ids[relative] = reader.own_sender_id(self._own_wxid)
                     for _, table in tables:
-                        schema = reader.inspect_table(table)
+                        schema = self._verified_schema(reader, relative, table, generations[relative])
                         self._require_search_schema(schema)
                         schemas[(relative, table)] = schema
                 target_schema = schemas.get((locator.relative_path, locator.table))
@@ -1642,28 +1662,32 @@ class WeChat4Source:
                     raise SourceFailure("CONTEXT_TARGET_CHANGED", "原消息已消失，请重新搜索。")
                 target = self._search_document(conversation, locator.relative_path, locator.table, row, own_ids[locator.relative_path])
                 verify_document_identity(identity, target)
-                # Only metadata is examined outside the chosen neighbours; no
-                # XML conversion or media work is done for the rest of the chat.
+                # Each shard contributes only the nearest requested neighbours
+                # plus one existence probe. The global merge preserves A's raw
+                # path/table comparator, including ties across mixed-unit shards.
                 earlier, later = [], []
-                earlier_count = later_count = scanned = 0
+                earlier_count = later_count = 0
                 for (relative, table), schema in schemas.items():
-                    for candidate in readers[relative].iter_rows(table, schema, None, None, precise=True, metadata_only=True):
-                        scanned += 1
-                        if scanned > MAX_SCAN_ROWS:
-                            raise SourceFailure("SEARCH_BUDGET_EXCEEDED", "上下文扫描超过预算，请缩小数据范围。")
-                        rowid = int(candidate["physical_rowid"])
-                        key = (epoch_microseconds(candidate["create_time"]), conversation.id, relative, table, rowid)
-                        entry = (key, relative, table, rowid)
-                        if key < identity.sort_key:
-                            earlier_count += 1
-                            earlier.append(entry)
-                            earlier.sort(reverse=True)
-                            del earlier[before:]
-                        elif key > identity.sort_key:
-                            later_count += 1
-                            later.append(entry)
-                            later.sort()
-                            del later[after:]
+                    if not schema.precise_cursor_supported:
+                        raise SourceFailure("SEARCH_UNSUPPORTED_SCHEMA", "此消息表无法安全定位上下文。")
+                    location = (relative, table)
+                    boundary_location = (locator.relative_path, locator.table)
+                    relation = (location > boundary_location) - (location < boundary_location)
+                    for size, direction, reverse, entries in (
+                        (before, "lt", True, earlier), (after, "gt", False, later)
+                    ):
+                        for candidate in readers[relative].iter_keyset_rows(
+                            table, schema, None, None,
+                            boundary_time_us=identity.sort_key[0], boundary_rowid=locator.physical_rowid,
+                            location_relation=relation, key_relation=direction, reverse=reverse, limit=size + 1,
+                        ):
+                            key = (epoch_microseconds(candidate["create_time"]), conversation.id,
+                                   relative, table, int(candidate["physical_rowid"]))
+                            entries.append((key, relative, table, int(candidate["physical_rowid"])))
+                earlier.sort(reverse=True)
+                later.sort()
+                earlier_count, later_count = len(earlier), len(later)
+                earlier, later = earlier[:before], later[:after]
                 def render(entries):
                     messages = []
                     for _, relative, table, rowid in sorted(entries):
@@ -1814,6 +1838,7 @@ class WeChat4Source:
     def close(self) -> None:
         self._page_generation += 1
         self._cursor_sessions.clear()
+        getattr(self, "_verified_schemas", {}).clear()
         try:
             if self._images is not None:
                 self._images.close()

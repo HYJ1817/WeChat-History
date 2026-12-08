@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
@@ -232,6 +233,32 @@ public sealed class AiContractTests
             Assert.Empty(Directory.EnumerateFiles(directory, "*.tmp"));
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    [Theory]
+    [InlineData(4000, false)]
+    [InlineData(9000, true)]
+    public async Task ManyUnicodeParagraphsKeepExactTextAndEnforceCumulativeUtf8Budget(int count, bool exceedsBudget)
+    {
+        var scope = await new AiScopeClient().PrepareScopeAsync(Fixture.Create().CreateWorker(),
+            AiScopeRequest.ForConversation("offline", "source-session", "conversation-1", null, null, includeTranscripts: true));
+        string text = new string('中', 80) + "🙂";
+        var paragraphs = Enumerable.Range(0, count)
+            .Select(i => new AiValidatedParagraph(text + i, [], false, "Synthetic unverified paragraph"))
+            .ToImmutableArray();
+        var result = new AiTaskResult(AiRunState.Failed, AiTaskKind.Summary, paragraphs, false, false, [], DateTimeOffset.UtcNow);
+        var exporter = new AiResultExporter();
+        if (exceedsBudget)
+        {
+            var error = Assert.Throws<WorkerException>(() => exporter.BuildMarkdown(scope, result));
+            Assert.Equal(AiErrorCodes.BudgetExceeded, error.Code);
+        }
+        else
+        {
+            string markdown = exporter.BuildMarkdown(scope, result);
+            Assert.Contains(text + (count - 1), markdown);
+            Assert.InRange(Encoding.UTF8.GetByteCount(markdown), 1, AiBudgets.MaxExportBytes);
+        }
     }
 
     [Theory]

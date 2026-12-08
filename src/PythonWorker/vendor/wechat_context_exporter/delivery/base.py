@@ -15,13 +15,17 @@ clipboard still holds the payload; only a total failure raises.
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
 import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, Sequence
 
 from ..jobs import JobRecord
+from ..file_io import path_lock, publish_file
 from ..scenes import Scene
 
 _KIND_ORDER = {"pdf": 0, "markdown": 1, "json": 2}
@@ -62,6 +66,9 @@ def ordered_artifacts(job: JobRecord) -> tuple[Path, ...]:
     for artifact in ordered:
         path = job.artifact_path(artifact)
         if path.is_file():
+            with path.open("rb") as stream:
+                if path.stat().st_size != artifact.size or _digest_stream(stream) != artifact.sha256:
+                    raise DeliveryError("job artifact no longer matches its manifest")
             paths.append(path)
         else:
             missing.append(artifact.name)
@@ -70,33 +77,91 @@ def ordered_artifacts(job: JobRecord) -> tuple[Path, ...]:
     return tuple(paths)
 
 
+def _digest_stream(stream, destination=None) -> str:
+    digest = hashlib.sha256()
+    for block in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(block)
+        if destination is not None:
+            destination.write(block)
+    return digest.hexdigest()
+
+
+def _stage_artifact(source: Path, staged: Path, artifact) -> None:
+    # Hash the bytes copied from the same handle, never a prior path check.
+    with source.open("rb") as origin, staged.open("xb") as target:
+        before = os.fstat(origin.fileno())
+        digest = _digest_stream(origin, target)
+        after = os.fstat(origin.fileno())
+        if (before.st_size != artifact.size or digest != artifact.sha256 or
+                (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
+            raise DeliveryError("job artifact changed while copying")
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or bool(getattr(path.lstat(), "st_file_attributes", 0) & 0x400)
+
+
+def _asset_directories(path: Path) -> tuple[Path, ...]:
+    # New output-owned names and historical shared-stem names both travel with
+    # old jobs. An export never cleans the historical directory on overwrite.
+    return (path.with_name(f"{path.name}_assets"), path.with_name(f"{path.stem}_assets"))
+
+
 def copy_artifacts(job: JobRecord, destination: Path) -> list[Path]:
-    """Copy the produced files, including their ``*_assets`` sibling folders."""
+    """Verify and stage every file before publishing; never erase a user tree."""
     paths = ordered_artifacts(job)
     if not paths:
         raise DeliveryError(f"job {job.job_id} has no artifacts to deliver")
-
-    destination.mkdir(parents=True, exist_ok=True)
-    copied: list[Path] = []
-    for path in paths:
-        target = destination / path.name
-        if path.resolve() != target.resolve():
-            shutil.copy2(path, target)
-        copied.append(target)
-
-    seen_assets: set[Path] = set()
-    for path in paths:
-        assets = path.with_name(f"{path.stem}_assets")
-        if not assets.is_dir() or assets in seen_assets:
-            continue
-        target_assets = destination / assets.name
-        if assets.resolve() == target_assets.resolve():
-            continue
-        seen_assets.add(assets)
-        if target_assets.exists():
-            shutil.rmtree(target_assets, ignore_errors=True)
-        shutil.copytree(assets, target_assets)
-    return copied
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with path_lock(destination), tempfile.TemporaryDirectory(prefix=".wechat-delivery-", dir=destination.parent) as name:
+        staging = Path(name)
+        artifacts = {artifact.name: artifact for artifact in job.manifest.artifacts}
+        seen_assets = set()
+        for source in paths:
+            _stage_artifact(source, staging / source.name, artifacts[source.name])
+            for assets in _asset_directories(source):
+                if not assets.is_dir() or assets in seen_assets:
+                    continue
+                seen_assets.add(assets)
+                if _is_link(assets):
+                    raise DeliveryError("linked asset directories cannot be delivered")
+                for child in assets.rglob("*"):
+                    if _is_link(child):
+                        raise DeliveryError("linked assets cannot be delivered")
+                shutil.copytree(assets, staging / assets.name)
+        # Preflight the entire merge. Existing equal files permit retry after a
+        # partial delivery; changed files or foreign names are never replaced.
+        staged_files = sorted(path for path in staging.rglob("*") if path.is_file())
+        for staged in staged_files:
+            target = destination / staged.relative_to(staging)
+            if not target.resolve().is_relative_to(destination.resolve()):
+                raise DeliveryError("delivery destination contains an external link")
+            if target.exists():
+                if _is_link(target) or not target.is_file():
+                    raise DeliveryError("delivery destination conflicts with an existing entry")
+                with staged.open("rb") as expected, target.open("rb") as existing:
+                    if _digest_stream(expected) != _digest_stream(existing):
+                        raise DeliveryError("delivery would replace an existing file")
+        installed = []
+        try:
+            for staged in staged_files:
+                target = destination / staged.relative_to(staging)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    publish_file(staged, target, overwrite=False)
+                    installed.append(target)
+                except FileExistsError:
+                    if _is_link(target) or not target.is_file():
+                        raise DeliveryError("delivery destination changed") from None
+                    with staged.open("rb") as expected, target.open("rb") as existing:
+                        if _digest_stream(expected) != _digest_stream(existing):
+                            raise DeliveryError("delivery destination changed") from None
+        except Exception:
+            # Only files installed by this transaction may be removed.
+            for target in reversed(installed):
+                target.unlink(missing_ok=True)
+            raise
+    return [destination / path.name for path in paths]
 
 
 @dataclass(frozen=True, slots=True)

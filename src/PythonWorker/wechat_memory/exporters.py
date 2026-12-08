@@ -18,6 +18,8 @@ import re
 import shutil
 import sys
 import tempfile
+from collections import Counter
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -33,6 +35,7 @@ if str(_VENDOR_DIR) not in sys.path:
 from PIL import Image  # noqa: E402
 
 from wechat_context_exporter.models import Conversation, Message, MessageType  # noqa: E402
+from wechat_context_exporter.file_io import path_lock, publish_file  # noqa: E402
 from wechat_context_exporter.pdf_exporter import PdfExporter  # noqa: E402
 from wechat_context_exporter.rendering import (  # noqa: E402
     ChatRenderer,
@@ -216,14 +219,13 @@ def _stage_text(output: Path, text: str) -> Path:
     return temporary
 
 
-def _write_text_atomic(output: Path, text: str) -> None:
-    temporary = _stage_text(output, text)
+def _publish_export(staged: Path, output: Path, overwrite: bool) -> None:
     try:
-        os.replace(temporary, output)
+        publish_file(staged, output, overwrite=overwrite)
+    except FileExistsError:
+        raise ExportError("OUTPUT_EXISTS", _MSG_OUTPUT_EXISTS) from None
     except OSError as exc:
         raise ExportError("EXPORT_FAILED", _MSG_EXPORT_FAILED) from exc
-    finally:
-        _discard(temporary)
 
 
 def _escape_markdown(value: str) -> str:
@@ -398,15 +400,14 @@ def _commit_ancillary(
 
 
 class _AssetStore:
-    """Copies readable images into ``<stem>_assets`` with traversal-safe names.
+    """Copies images into a directory owned by the full output filename.
 
-    Files are written to a same-directory staging folder and installed only
-    after the output text is ready, so a failed export never damages the
-    previous export's assets.
+    ``chat.md_assets`` and ``chat.json_assets`` have separate lifecycles.
+    Historical ``chat_assets`` directories are never adopted or cleaned.
     """
 
     def __init__(self, output: Path) -> None:
-        self.directory = output.parent / f"{output.stem}_assets"
+        self.directory = output.parent / f"{output.name}_assets"
         self._staging: Path | None = None
         self._files: list[Path] = []
         self._next_index = 0
@@ -620,27 +621,24 @@ def _markdown_text(
     return "\n".join(lines)
 
 
-def _export_markdown(
+def _export_text(
     conversation: Conversation,
     messages: Sequence[Message],
     output: Path,
     materialize_media: bool,
+    overwrite: bool,
+    fmt: str,
 ) -> ExportResult:
     assets = _AssetStore(output)
     temporary: Path | None = None
     try:
-        text = _markdown_text(
-            conversation, messages, assets, output, materialize_media
-        )
-        temporary = _stage_text(output, text)
+        render = _markdown_text if fmt == "markdown" else _json_text
+        temporary = _stage_text(output, render(conversation, messages, assets, output, materialize_media))
         try:
             assets.commit()
         except OSError as exc:
             raise ExportError("OUTPUT_NOT_WRITABLE", _MSG_NOT_WRITABLE) from exc
-        try:
-            os.replace(temporary, output)
-        except OSError as exc:
-            raise ExportError("EXPORT_FAILED", _MSG_EXPORT_FAILED) from exc
+        _publish_export(temporary, output, overwrite)
         temporary = None
         assets.finalize()
     except Exception:  # noqa: BLE001 - roll back staged assets, then re-raise
@@ -652,7 +650,7 @@ def _export_markdown(
     return _make_result(
         output,
         len(messages),
-        "markdown",
+        fmt,
         assets_dir=assets.used_directory,
     )
 
@@ -724,56 +722,27 @@ def _json_text(
     output: Path,
     materialize_media: bool,
 ) -> str:
+    # Public IDs are source metadata, not unique row identities. Preserve them
+    # verbatim, using v2 only when an independent archive identity is needed.
+    version = 1 if len({message.id for message in messages}) == len(messages) else 2
+    entries = []
+    for index, message in enumerate(messages):
+        entry = _json_message(message, assets, output, materialize_media)
+        if version == 2:
+            entry["archive_id"] = f"archive-{index + 1:06d}"
+        entries.append(entry)
     payload = {
-        "version": 1,
+        "version": version,
         "conversations": [
             {
                 "id": conversation.id,
                 "name": conversation.name,
                 "kind": conversation.kind.value,
-                "messages": [
-                    _json_message(message, assets, output, materialize_media)
-                    for message in messages
-                ],
+                "messages": entries,
             }
         ],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-def _export_json(
-    conversation: Conversation,
-    messages: Sequence[Message],
-    output: Path,
-    materialize_media: bool,
-) -> ExportResult:
-    assets = _AssetStore(output)
-    temporary: Path | None = None
-    try:
-        text = _json_text(conversation, messages, assets, output, materialize_media)
-        temporary = _stage_text(output, text)
-        try:
-            assets.commit()
-        except OSError as exc:
-            raise ExportError("OUTPUT_NOT_WRITABLE", _MSG_NOT_WRITABLE) from exc
-        try:
-            os.replace(temporary, output)
-        except OSError as exc:
-            raise ExportError("EXPORT_FAILED", _MSG_EXPORT_FAILED) from exc
-        temporary = None
-        assets.finalize()
-    except Exception:  # noqa: BLE001 - roll back staged assets, then re-raise
-        assets.abort()
-        raise
-    finally:
-        if temporary is not None:
-            _discard(temporary)
-    return _make_result(
-        output,
-        len(messages),
-        "json",
-        assets_dir=assets.used_directory,
-    )
 
 
 # --------------------------------------------------------------------------- #
@@ -888,6 +857,7 @@ def _export_pdf(
     output: Path,
     pages_target: Path | None,
     materialize_media: bool,
+    overwrite: bool,
 ) -> ExportResult:
     if len(messages) > MAX_PDF_MESSAGES:
         raise ExportError("PAGE_LIMIT_EXCEEDED", _MSG_PAGE_LIMIT)
@@ -921,6 +891,20 @@ def _export_pdf(
         if not render_messages:
             render_messages = [_empty_pdf_message(conversation)]
 
+        # Keep established IDs when unique. Repeated public IDs receive local
+        # render handles which cannot collide with any original identifier.
+        counts = Counter(message.id for message in render_messages)
+        used = set(counts)
+        identified = []
+        for index, message in enumerate(render_messages):
+            if counts[message.id] > 1:
+                handle = f"pdf-row-{index}"
+                while handle in used:
+                    handle = "_" + handle
+                used.add(handle)
+                message = replace(message, id=handle)
+            identified.append(message)
+        render_messages = identified
         # Layout first, then enforce the cap. No full-resolution page exists
         # yet, so an oversized history costs no page-sized RGB buffers.
         planned_pages = renderer.layout(render_messages)
@@ -1025,10 +1009,7 @@ def _export_pdf(
             except OSError as exc:
                 raise ExportError("OUTPUT_NOT_WRITABLE", _MSG_NOT_WRITABLE) from exc
 
-        try:
-            os.replace(temporary_pdf, output)
-        except OSError as exc:
-            raise ExportError("EXPORT_FAILED", _MSG_EXPORT_FAILED) from exc
+        _publish_export(temporary_pdf, output, overwrite)
         temporary_pdf = None
         if pages_commit is not None:
             pages_commit.finalize()
@@ -1108,20 +1089,27 @@ def _export(
     output = _validated_target(output_path, fmt_key)
     pages_target = _validated_pages_dir(pages_dir, fmt_key)
 
-    if output.exists() and not overwrite:
-        raise ExportError("OUTPUT_EXISTS", _MSG_OUTPUT_EXISTS)
-    if output.is_dir():
-        raise ExportError("INVALID_ARGUMENT", _MSG_INVALID)
+    # Coordinate complete output/asset transactions, including a page directory
+    # shared by different PDFs. Stable lock ordering prevents deadlocks.
+    with ExitStack() as locks:
+        resources = {output.resolve()}
+        if pages_target is not None:
+            resources.add(pages_target.resolve())
+        for resource in sorted(resources, key=lambda path: os.path.normcase(str(path))):
+            locks.enter_context(path_lock(resource))
+        if output.exists() and not overwrite:
+            raise ExportError("OUTPUT_EXISTS", _MSG_OUTPUT_EXISTS)
+        if output.is_dir():
+            raise ExportError("INVALID_ARGUMENT", _MSG_INVALID)
 
-    items = list(messages)
-    if fmt_key == "markdown":
-        return _export_markdown(conversation, items, output, bool(materialize_media))
-    if fmt_key == "json":
-        return _export_json(conversation, items, output, bool(materialize_media))
-    return _export_pdf(
-        conversation,
-        items,
-        output,
-        pages_target,
-        bool(materialize_media),
-    )
+        items = list(messages)
+        if fmt_key in {"markdown", "json"}:
+            return _export_text(conversation, items, output, bool(materialize_media), overwrite, fmt_key)
+        return _export_pdf(
+            conversation,
+            items,
+            output,
+            pages_target,
+            bool(materialize_media),
+            overwrite,
+        )

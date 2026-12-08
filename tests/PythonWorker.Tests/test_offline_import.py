@@ -131,7 +131,7 @@ class OfflineImportTests(unittest.TestCase):
 
     def test_unknown_version_and_oversized_shape_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory(prefix="offline-limits-") as folder:
-            unknown = self.write_json(folder, {"version": 2, "conversations": []}, "future.json")
+            unknown = self.write_json(folder, {"version": 3, "conversations": []}, "future.json")
             with self.assertRaises(worker.WorkerError) as raised:
                 worker.handle_import_json({"path": str(unknown)}, worker.Context("unused"))
             self.assertEqual(raised.exception.code, "SOURCE_UNSUPPORTED")

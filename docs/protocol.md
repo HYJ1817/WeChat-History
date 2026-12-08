@@ -33,6 +33,7 @@
 
 - 每个输入行恰好一个最终响应；`progress` 不是最终响应。
 - 语法损坏或缺失合法 requestId 时，错误响应的 requestId 为 `null`；已解析的非空字符串 ID 会原样返回。
+- JSON 字段不能重复，数值不能为 `NaN` / `Infinity`，所有字符串必须是合法 Unicode；`protocolVersion` 必须是整数 `1`，布尔值不等同于版本号。非法 Unicode requestId 的错误响应使用 `null`，连接仍可继续处理后续合法请求。
 - 单个连接内不允许重复 requestId。
 - 单行上限 1 MiB。客户端只接受匹配 ID 和 v1 的最终响应；无效 stdout 会使连接失效。
 - 客户端默认超时 30 秒；连接、PDF、任务、语音使用更长的命令级超时。超时只终止并回收本应用启动的 worker 进程本身（不终止其启动的微信），并删除该 worker 的私有临时目录。
@@ -49,10 +50,11 @@
 
 | command | payload | result |
 |---|---|---|
-| `import_json` | `{path}`：用户选定的绝对 `.json` 文件路径 | `{source:"offline",schema:"wechat-memory-json-v1"|"demo-json-v1",conversationCount,messageCount}` |
+| `import_json` | `{path}`：用户选定的绝对 `.json` 文件路径 | `{source:"offline",schema:"wechat-memory-json-v1"\|"wechat-memory-json-v2"\|"demo-json-v1",conversationCount,messageCount}` |
 
-- 支持本应用导出的 JSON v1 和兼容的既有 demo JSON；完整校验完成后才替换当前数据源并保留只读内存 snapshot。失败时不切换数据源；不合并历史、不按 ID 去重，也不改写或删除原 JSON。成功后查询只用内存 snapshot，不会再次打开原件。
-- 文件以 UTF-8 读取，最大 64 MiB、10,000 个会话、200,000 条消息。合法的 `conversations:[]` 是空历史，不是格式错误。重复 JSON 字段、无效 UTF-8/Unicode、非法时间、超出可表示范围的时间及未来不支持的版本会拒绝；会话 ID 重复、同一会话内消息 ID 重复也会拒绝。
+- 支持本应用导出的 JSON v1 / v2 和兼容的既有 demo JSON；完整校验完成后才替换当前数据源并保留只读内存 snapshot。失败时不切换数据源；不合并历史、不按 ID 去重，也不改写或删除原 JSON。成功后查询只用内存 snapshot，不会再次打开原件。
+- 文件以 UTF-8 读取，最大 64 MiB、10,000 个会话、200,000 条消息。合法的 `conversations:[]` 是空历史，不是格式错误。重复 JSON 字段、无效 UTF-8/Unicode、非法时间、超出可表示范围的时间及未来不支持的版本会拒绝；会话 ID 不能重复。v1 保持同一会话内消息 `id` 唯一的规则；v2 要求每条消息有同会话内唯一的非空 `archive_id`，允许保留重复的公开 `id`。
+- 导出消息 `id` 唯一时继续生成 v1；存在重复时生成 v2，并为每条物理记录分配独立 `archive_id`。公开 `id` 原样保留；归档身份不用于信任外部路径。
 - 离线数据模型不跟随 JSON 内容里可能出现的媒体、音频、文件或网络路径。图片只显示占位；已有语音转写和 `duration_ms` 时长保留。未经识别的字段（包括外部路径字段）不会作为资源打开。
 - 导入只替换本应用数据源，不启动或重启微信；UI 成功后进入离线只读模式。
 
@@ -111,7 +113,8 @@
 
 - `outputPath` 必须是绝对路径，父目录必须已存在；扩展名必须匹配。
 - `overwrite` 默认 `false`；目标已存在时返回 `OUTPUT_EXISTS`。原生保存对话框确认后客户端才传 `true`。
-- 写入使用同目录临时文件 + 原子替换；失败不破坏已有文件。
+- 写入使用同目录临时文件；`overwrite=false` 在最终发布时原子拒绝既有目标，`overwrite=true` 使用原子替换。输出文件及其附件的应用内事务使用跨进程锁协调；异常回滚不删除其他导出的附件。
+- Markdown / JSON 附件目录按完整输出文件名隔离，例如 `chat.md_assets` 与 `chat.json_assets`。旧版 `chat_assets` 保留兼容投递，新导出不接管或清理它。PDF 内部使用独立行身份，公开消息 ID 重复不会导致图片页丢失。
 - `export_json`/`export_pdf` 由 `wechat_memory.exporters` 实现；Markdown 仍保留与第一阶段一致的演示输出，真实来源使用通用写入器。
 - PDF 使用系统中文字体；无字体时返回固定错误。可选 `pagesDir` 保存 `page_NNNN_chat.png`；`materializeMedia=true` 且图片可读时，每张图片在对应聊天页之后追加一页 `page_NNNN_image.png`，并计入 `pageCount` 与 500 页上限。
 - 普通导出读取上限为 200,000 条消息；PDF 另有限制：最多处理 20,000 条消息且最多 500 页。PDF 超限返回 `PAGE_LIMIT_EXCEEDED`。
@@ -138,6 +141,8 @@
 | `deliver_job` | `{jobId,target}` | `{job,delivery}`；仅 `ready`/`failed` 可投递 |
 | `record_delivery` | `{jobId,status:"delivered"|"copied"|"failed",target,destination?,detail?,error?}` | 更新后的任务 |
 | `recover_jobs` | `{}` | `{recovered:[jobId]}` |
+
+文件夹 / Obsidian 投递先核验任务产物的 size 与 SHA-256，再从同一打开句柄复制并校验实际字节；全部暂存成功后才发布。任务 manifest 当前记录的摘要覆盖顶层导出文件；附件目录仍按既有格式携带，不声明附件内容已有独立摘要。已存在且字节相同的目标文件允许重试，内容不同的文件拒绝覆盖。投递不清空目标目录，不跟随附件中的符号链接或 Windows reparse point；新旧附件目录均可随历史任务复制。
 | `preview_prune_jobs` | `{days}`；Native UI 仅提供 `30`, `90`, `180`, `365` | `{dryRun:true,days,cutoff,candidateCount,knownArtifactBytes,unknownSizeCount,skippedReasonCounts,previewToken}` |
 | `confirm_prune_jobs` | `{days,previewToken}` | `{dryRun:false,days,cutoff,removedCount,skippedCount,skippedReasonCounts}` |
 | `prune_jobs` | `{days}` | `{removed:[jobId]}`；旧客户端兼容入口，Native UI 不调用 |
