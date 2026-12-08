@@ -368,7 +368,9 @@ class PagingStdioEndToEndTests(unittest.TestCase):
                     initial = pipe.audit()
                     self.assertEqual({key: initial["counts"][key] for key in
                                       ("keyword_scan", "source_scan", "documents", "transform")},
-                                     {"keyword_scan": 1, "source_scan": 1, "documents": 8, "transform": 8})
+                                     # All 8 candidates are scanned; only the 7 matches
+                                     # allocate wire dictionaries after early filtering.
+                                     {"keyword_scan": 1, "source_scan": 1, "documents": 8, "transform": len(KEYWORD_IDS)})
                     self.assertGreater(initial["queryCacheBytes"], 0)
                     (pipe.root / "demo.json").unlink()
                     (pipe.root / "offline.json").unlink()

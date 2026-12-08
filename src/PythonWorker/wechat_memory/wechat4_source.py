@@ -1371,9 +1371,13 @@ class WeChat4Source:
 
     def iter_keyword_documents(
         self, conversation_id: str, start: int | None, end: int | None, *,
-        deadline: float, generations: dict,
+        deadline: float, generations: dict, query: str | None = None,
     ):
         """Scan one complete date range using legacy sender/content/media rules.
+
+        With query supplied, nonmatches yield a counted None marker after strict
+        projection; only matches allocate wire dictionaries and row fingerprints.
+        Candidate budgets and source validation still include every input row.
 
         All decompression, app-message parsing, recovery and cached-transcript
         reads happen before yielding. Continuations only validate signatures;
@@ -1389,6 +1393,7 @@ class WeChat4Source:
         ):
             raise SourceFailure("PAGE_SOURCE_UNVERIFIABLE", "此数据源不支持可验证的分页版本。")
         scanned = 0
+        needle = query.casefold() if query is not None else None
         try:
             with ExitStack() as stack:
                 readers = {}
@@ -1398,7 +1403,7 @@ class WeChat4Source:
                         generations[relative] = snapshot
                         readers[relative] = stack.enter_context(SQLiteShardReader(snapshot.path, deadline=deadline))
                     reader = readers[relative]
-                    schema = self._verified_schema(reader, relative, table, snapshot)
+                    schema = self._verified_schema(reader, relative, table, generations[relative])
                     if not schema.precise_cursor_supported:
                         raise SourceFailure(
                             "PAGE_UNSUPPORTED_SCHEMA",
@@ -1413,6 +1418,10 @@ class WeChat4Source:
                             projected = self._row_to_message(
                                 conversation, row, own_sender_id, relative, precise=True, strict_decode=True,
                             )
+                            if needle is not None and not any(needle in value.casefold() for value in (
+                                    projected.message.sender, projected.message.content, projected.message.type.value)):
+                                yield None
+                                continue
                             message = self._keyword_message_json(projected.message, projected.projection)
                             stamp = epoch_microseconds(row["create_time"])
                             rowid = int(row["physical_rowid"])
@@ -1531,6 +1540,34 @@ class WeChat4Source:
         stamp, rowid = epoch_microseconds(row["create_time"]), int(row["physical_rowid"])
         return RowIdentity(conversation.id, _LiveLocator(conversation.id, relative, table, rowid, stamp),
             self._plain_row_fingerprint(row, pure), (stamp, conversation.id, relative, table, rowid))
+
+    def read_preview_identity(self, identity, versions):
+        """Read one issued preview row, preserving its media display and identity."""
+        self._require_connected()
+        self._validate_cursor_generations(versions)
+        locator = identity.locator
+        if (not isinstance(locator, _LiveLocator) or locator.conversation_id != identity.conversation_id
+                or locator.relative_path not in versions
+                or (locator.relative_path, locator.table) not in self._unique_locations(identity.conversation_id)):
+            raise SourceFailure("CONTEXT_TARGET_CHANGED", "消息物理位置已变化，请刷新列表。")
+        conversation = self._conversations_by_id(identity.conversation_id)
+        snapshot = versions[locator.relative_path]
+        with SQLiteShardReader(snapshot.path, deadline=time.monotonic() + SOFT_DEADLINE_SECONDS) as reader:
+            schema = self._verified_schema(reader, locator.relative_path, locator.table, snapshot)
+            if not schema.precise_cursor_supported:
+                raise SourceFailure("PAGE_UNSUPPORTED_SCHEMA", "此消息表无法安全读取正文。")
+            row = next(reader.iter_rows(locator.table, schema, None, None, precise=True,
+                                        physical_rowid=locator.physical_rowid), None)
+            if row is None:
+                raise SourceFailure("CONTEXT_TARGET_CHANGED", "消息已消失，请刷新列表。")
+            projected = self._row_to_message(conversation, row, reader.own_sender_id(self._own_wxid),
+                locator.relative_path, precise=True, strict_decode=True)
+            actual = self._identity_from_projection(conversation, locator.relative_path, locator.table, row, projected)
+            if actual.fingerprint != identity.fingerprint or actual.sort_key != identity.sort_key:
+                raise SourceFailure("CONTEXT_TARGET_CHANGED", "消息身份或内容已变化，请刷新列表。")
+            result = self._keyword_message_json(projected.message, projected.projection)
+        self._validate_cursor_generations(versions)
+        return result
 
     def preview_references(self, locators, versions):
         self._validate_cursor_generations(versions)

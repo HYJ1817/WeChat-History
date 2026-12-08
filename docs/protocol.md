@@ -67,7 +67,7 @@
 | `hello` | `{}` | `protocolVersion`, `capabilities`, `timezone`, `pageSizeLimit` |
 | `shutdown` | `{}` | `{shutdown:true}`；响应后退出，stdin EOF 也正常退出 |
 
-既有基础 `capabilities` 包含：`demo`, `wechat4`, `offline_json`, `accounts`, `message_search`, `message_pagination`, `markdown_export`, `json_export`, `pdf_export`, `png_pages`, `image_recovery`, `voice_transcribe`, `tasks`, `scenes`, `delivery`, `progress_events`。v0.3.0 发布源码（`254403b`）已经包含下文 A/B/C 的 `global_message_search`、`message_context` 和按来源支持的游标/关键词分页能力；不能把上面的基础列表误当作 v0.3.0 的完整能力列表。v0.4.0 继承 A/B/C 并新增 AI 本地范围能力；candidate11 验收状态见[验证记录](final-report.md#v040-validation)。
+v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get_message_body` 仅在声明该能力时可用。既有基础 `capabilities` 包含：`demo`, `wechat4`, `offline_json`, `accounts`, `message_search`, `message_pagination`, `markdown_export`, `json_export`, `pdf_export`, `png_pages`, `image_recovery`, `voice_transcribe`, `tasks`, `scenes`, `delivery`, `progress_events`。v0.3.0 发布源码（`254403b`）已经包含下文 A/B/C 的 `global_message_search`、`message_context` 和按来源支持的游标/关键词分页能力；不能把上面的基础列表误当作 v0.3.0 的完整能力列表。v0.4.0 继承 A/B/C 并新增 AI 本地范围能力；candidate11 验收状态见[验证记录](final-report.md#v040-validation)。
 
 ### 真实微信连接
 
@@ -274,6 +274,10 @@ B3 响应字段为 `{pageSessionId,sourceSessionId,items,total,candidateCount,pr
 - B3 对匹配前候选数最多接受 200,000 条；超限返回 `RESULT_LIMIT_EXCEEDED`，不会把结果截成 A 的 1,000 条。`total` 不因分页而缩小。共享缓存放不下时返回 `SEARCH_CACHE_LIMIT`；响应超预算时整条消息不截正文，缩小本页条数并按实际条数推进游标，单条消息过大则返回 `RESPONSE_LIMIT_EXCEEDED`。
 - 会话绑定来源令牌、关键词、日期、顺序、投影/排序版本及 live 媒体选择/修订。服务端实际来源/媒体条件变化返回 `PAGE_SOURCE_CHANGED` / `PAGE_CRITERIA_CHANGED` 并丢弃旧会话，之后再用旧会话返回 `PAGE_EXPIRED`；过期或无效 cursor 也返回 `PAGE_EXPIRED`。客户端在续页中夹带替换关键词/日期/会话/顺序，返回 `PAGE_CRITERIA_CHANGED`；夹带 `mode`、媒体选项、版本或 `offset` 等不接受字段，返回 `INVALID_ARGUMENT`。这些请求字段校验拒绝本身不销毁原有效会话。首次全扫描可能较慢，不能把软期限/缓存上限失败解释为零命中。
 
+**D：有界正文预览与分段正文读取**。worker 声明 `message_body_chunks` 能力后，B2/B3 首次及续页请求可额外携带布尔 `bodyPreview`；缺省/省略等价于 `false`，保持完整正文序列化。`bodyPreview` 只影响线协议与展示快照：列表 `content`/`transcript` 最多保留前 1,024 个 Unicode scalar，并附 `contentLength`/`contentHash` 或 `transcriptLength`/`transcriptHash`（完整 UTF-8 文本的 SHA-256 小写十六进制）。关键词匹配、候选扫描、导出与归档始终使用完整正文，不预览后匹配。续页请求改变预览模式返回 `PAGE_CRITERIA_CHANGED`。含预览长度字段但缺少可验证 `rowToken` 的响应按 `PAGE_RESPONSE_INVALID` 拒绝。
+
+分段正文命令为 `get_message_body`，请求严格限于 `{source,sourceSessionId,rowToken,field,bodyHash,offset,limit?}`；不接受文件路径、数据库表、rowid 或任何调用方提供的物理定位，字段集之外一律 `INVALID_ARGUMENT`。`rowToken` 是 worker 在 B2/B3 页或上下文响应中签发的短期不透明引用；`field` 限 `content`/`transcript`；`bodyHash` 必须是十六进制小写 SHA-256；`offset` 默认 0；`limit` 默认 8,192、范围 1–8,192 个 Unicode scalar。调用方输入在任何来源 I/O 之前验证。响应为 `{sourceSessionId,rowToken,field,offset,totalCharacters,text,bodyHash,nextOffset}`；`nextOffset` 为 `null` 表示已到末尾。worker 在切片前重新验证来源 generation/快照、物理行身份/指纹与正文哈希；重新导入、媒体修订、物理行变化或哈希不符返回 `MESSAGE_BODY_CHANGED` / `MESSAGE_REFERENCE_EXPIRED` / `MESSAGE_REFERENCE_INVALID` / `AI_SCOPE_STALE` 等，客户端必须刷新列表重新取引用。预览与分段计数按 Unicode scalar 而非 UTF-16 代码单元；分段读取只按当前请求返回文本，worker 不拼接保存完整正文副本。
+
 **B2/B3 共同输入与展示约束**：`conversationId` 必须是非空白字符串，最多 1024 字符；`sourceSessionId`、`pageSessionId`、`cursor` 必须是非空白字符串，最多 256 字符；这些命令的 `requestId` 最多 256 个 UTF-8 字节。客户端必须原样传回不透明令牌，不拼装游标或传物理位置。`previousCursor` / `nextCursor` 按请求的排序方向导航，不固定代表时间更早/更晚；续页可改变 `limit`。B3 的 `items` 是完整消息展示对象，使用普通消息字段及可选 live C 投影；A 命中/上下文和 B3 的 `timestamp` 均按微秒序列化。demo/offline 不补造 C 字段；live B2/B3 的媒体路径仅通过既有受控 `attachmentPath` 展示，offline 媒体引用不作为资源打开。
 
 **Native 窗口与完整范围隔离**：Native 使用每页 50 条，最多保留 20 页且总展示预算最多 8 MiB；前后导航超过窗口时释放另一端。worker 线协议每页上限为 100。修改筛选后须重新应用/刷新首屏；Native 不对 worker 的 `precise-v1` 顺序重排，不按重复 ID 去重。兼容降级仅用于缺少能力或 `PAGE_UNSUPPORTED_SCHEMA`、`PAGE_SOURCE_UNVERIFIABLE`、`CAPABILITY_UNAVAILABLE`、`UNKNOWN_COMMAND`；预算、源变化、失效或响应校验错误不作为静默退回旧读取的理由。兼容路径继续使用原来的加载更多，性能和内存不具备有限窗口保证。普通导出、任务生成和语音仍从完整筛选范围读取，不沿 cursor 或 B3 展示缓存导出；旧普通消息读取/导出候选上限仍为 200,000，PDF 另限 20,000 条和 500 页。
@@ -316,7 +320,7 @@ live 线协议的可选投影字段（即使值为空，worker 序列化时也�
 | A 搜索 | 每页默认 50、最多 100；准确命中总数；最多保留排序前 1,000 条；日期范围最多扫描 2,000,000 条；关键词最多 4 KiB UTF-8；snippet 正文窗口最多 240 字符，首尾可能各加一个 `…`。 |
 | A / B3 会话 | 自创建起固定 10 分钟 TTL，访问不续期；A 最多 4 个搜索会话，B3 最多 4 个关键词页会话；二者共用进程内 32 MiB 查询缓存账本，在途扫描与已发布缓存竞争，可能跨 A/B3 淘汰旧会话。A 的完整 locator/projection 在扫描时即时计账；超预算返回 `SEARCH_CACHE_LIMIT` 并释放本次查询缓存资源。32 MiB 是查询缓存账本预算，不是整个 worker 的 RSS 硬上限。 |
 | B2 游标会话 | 每页默认 50、线协议最多 100；空闲 TTL 10 分钟，每次成功读取后续期；最多 64 个页会话、每会话保留最多 512 个游标，较旧游标可能被淘汰。B2 没有 200,000 条 live 候选硬上限；受来源能力、schema、计数类型、软期限及响应大小约束。 |
-| B3 关键词页 | 首次最多 200,000 个候选（匹配前计数）；完整命中快照进入上述共享 32 MiB 预算，不做 1,000 条 Top-K 截断。 |
+| B3 关键词页 | 首次最多 200,000 个候选（匹配前计数）；完整命中快照进入上述共享 32 MiB 预算，不做 1,000 条 Top-K 截断。启用 `bodyPreview` 时快照保留的是有界预览，显著降低长正文快照占用。 |
 | Native 消息窗口 | 每页请求 50 条；最多显示 20 页、累计展示字节最多 8 MiB；超过窗口时释放另一端。worker 单页协议最大 100 条。 |
 | 时间 | A 首次搜索、B3 首次匹配及 live 上下文/B2 计数与读取阶段默认使用 20 秒协作式软期限；不是整个请求的硬超时保证，也不表示缓存续页重扫。Native 新工作流命令超时为 60 秒。 |
 | 响应 | A、B3、上下文响应结果最多 1 MiB 减 4 KiB 信封预留；B2 结果最多 1 MiB 减 2 KiB；JSONL 完整行上限仍为 1 MiB。A/B3 按实际发出条数推进 offset/cursor；上下文先减邻居；单条结果/目标过大报 `RESPONSE_LIMIT_EXCEEDED`，不截正文。B2 不自动减条数，过大报 `PAGE_RESPONSE_TOO_LARGE`。 |
@@ -329,6 +333,7 @@ live 线协议的可选投影字段（即使值为空，worker 序列化时也�
 
 - **A 全局搜索/上下文**：`INVALID_ARGUMENT`, `SOURCE_NOT_FOUND`, `SOURCE_SESSION_CHANGED`, `CAPABILITY_UNAVAILABLE`, `WECHAT_NOT_CONNECTED`, `CONVERSATION_NOT_FOUND`, `SEARCH_EXPIRED`, `SEARCH_SOURCE_CHANGED`, `SEARCH_SOURCE_UNREADABLE`, `SEARCH_UNSUPPORTED_SCHEMA`, `SEARCH_BUDGET_EXCEEDED`, `SEARCH_CACHE_LIMIT`, `MESSAGE_TOO_LARGE`, `MESSAGE_DECODE_FAILED`, `WECHAT_DB_UNSUPPORTED`, `RESPONSE_LIMIT_EXCEEDED`, `CONTEXT_TARGET_UNKNOWN`, `CONTEXT_TARGET_CHANGED`。
 - **B2/B3 分页**：`INVALID_ARGUMENT`, `SOURCE_NOT_FOUND`, `SOURCE_SESSION_CHANGED`, `CAPABILITY_UNAVAILABLE`, `WECHAT_NOT_CONNECTED`, `CONVERSATION_NOT_FOUND`, `PAGE_UNSUPPORTED_SCHEMA`, `PAGE_SOURCE_UNVERIFIABLE`, `PAGE_SOURCE_CHANGED`, `PAGE_EXPIRED`, `PAGE_CRITERIA_CHANGED`, `PAGE_BUDGET_EXCEEDED`, `PAGE_SOURCE_UNAVAILABLE`, `PAGE_READ_FAILED`, `PAGE_RESPONSE_INVALID`, `PAGE_RESPONSE_TOO_LARGE`, `RESULT_LIMIT_EXCEEDED`, `SEARCH_BUDGET_EXCEEDED`, `SEARCH_CACHE_LIMIT`, `RESPONSE_LIMIT_EXCEEDED`, `MESSAGE_TOO_LARGE`, `MESSAGE_DECODE_FAILED`, `WECHAT_DB_UNSUPPORTED`, `INVALID_SEARCH_DOCUMENT`, `INVALID_SEARCH_SNAPSHOT`。
+- **分段正文读取**：`INVALID_ARGUMENT`, `SOURCE_NOT_FOUND`, `SOURCE_SESSION_CHANGED`, `CAPABILITY_UNAVAILABLE`, `MESSAGE_REFERENCE_EXPIRED`, `MESSAGE_REFERENCE_INVALID`, `MESSAGE_BODY_CHANGED`, `AI_SCOPE_STALE`。引用过期/变化要求重新取首屏并重新打开阅读窗口；不可重放旧 `rowToken`。
 - B2/B3 的源切换错误要求重新取当前来源令牌；`PAGE_SOURCE_CHANGED` 要重新取首屏；`PAGE_EXPIRED` 要重新建会话；服务端有效条件变化的 `PAGE_CRITERIA_CHANGED` 要以当前条件重新查询。客户端夹带替换条件被拒绝不等于原会话已销毁。live B2/B3 的 SQLite 软期限映射为 `PAGE_BUDGET_EXCEEDED`；B3 外层扫描自身的期限（包括内存来源）为 `SEARCH_BUDGET_EXCEEDED`。A 的来源快照变化为 `SEARCH_SOURCE_CHANGED`。
 - C parser 的坏 XML/不支持/硬 XML 预算通常通过 `parseStatus`、有界回退正文及 A 的 coverage 表示，不是独立 parser 异常。live 原始/解压超限及解码失败分别使用 `MESSAGE_TOO_LARGE` / `MESSAGE_DECODE_FAILED`；wire projection 结构无效使用 `PAGE_RESPONSE_INVALID`。客户端本地响应结构错误仍可能由 `PROTOCOL_ERROR` 报告。
 

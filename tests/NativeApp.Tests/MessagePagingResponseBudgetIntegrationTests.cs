@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text;
 using System.Text.Json;
 using WechatMemory.NativeApp.Services;
 using WechatMemory.NativeApp.ViewModels;
@@ -70,17 +71,22 @@ public sealed class MessagePagingResponseBudgetIntegrationTests
         Assert.True(vm.CanExport);
         Assert.True(vm.ShowCursorMessageNavigation);
         Assert.False(vm.ShowLegacyMessageNavigation);
-        Assert.Equal(25, vm.Messages.Count);
-        Assert.Equal(Enumerable.Range(25, 25).Reverse().Select(LongContent), vm.Messages.Select(item => item.Content));
-        await vm.NextMessageBatchCommand.ExecuteAsync(null);
-        Assert.Equal("", vm.Error);
-        Assert.Equal(Enumerable.Range(0, 50).Reverse().Select(LongContent), vm.Messages.Select(item => item.Content));
+        Assert.Equal(50, vm.Messages.Count);
+        Assert.All(vm.Messages, message => Assert.Equal(1024, message.Content.Length));
+        Assert.Equal(Enumerable.Range(0, 50).Reverse().Select(i => LongContent(i)[..1024]), vm.Messages.Select(item => item.Content));
+        var first = vm.Messages[0];
+        Assert.True(first.HasContentPreview);
+        Assert.Equal(30000, first.ContentLength);
+        var part = await vm.ReadMessageBodyAsync(first, "content");
+        Assert.NotNull(part);
+        Assert.Equal(LongContent(49)[..MessageBodyWorkflow.ChunkCharacters], part.Text);
+        Assert.Equal(MessageBodyWorkflow.ChunkCharacters, part.NextOffset);
         Assert.False(vm.CanLoadNextMessageBatch);
         Assert.True(vm.CanExport);
         await vm.RefreshMessagesCommand.ExecuteAsync(null);
         Assert.Equal("", vm.Error);
-        Assert.Equal(25, vm.Messages.Count);
-        Assert.True(vm.CanLoadNextMessageBatch);
+        Assert.Equal(50, vm.Messages.Count);
+        Assert.False(vm.CanLoadNextMessageBatch);
         Assert.True(vm.CanExport);
     }
 
@@ -118,29 +124,40 @@ public sealed class MessagePagingResponseBudgetIntegrationTests
     }
 
     [Fact]
-    public async Task RealWorkerTerminalSizeFailureKeepsTheViewModelsLastWindowAndRequiresRefreshWithoutLegacyFallback()
+    public async Task RealWorkerOversizedBodyReadsInBoundedChunksAndRefreshRetiresTheOldUiObject()
     {
+        string full = string.Concat(Enumerable.Repeat("中🙂\n\\\"", 220000));
         await using var peer = new BudgetPeer("offline", 61,
-            i => i == 10 ? new string('x', MessagePagingWorkflow.MaxResponseBytes) : "row-" + i);
+            i => i == 10 ? full : "row-" + i);
         await using var vm = new MainViewModel(action => action(), peer.Start, true, (_, _) => { });
         await vm.InitializeAsync();
         await vm.ImportJsonAsync(peer.DataPath);
         Assert.Equal("", vm.Error);
-        var original = vm.Messages.ToArray();
         await vm.NextMessageBatchCommand.ExecuteAsync(null);
-        Assert.Contains("1 条", vm.Error);
-        Assert.Equal(original, vm.Messages);
-        Assert.True(vm.ShowCursorMessageNavigation);
-        Assert.False(vm.ShowLegacyMessageNavigation);
-        Assert.False(vm.CanLoadNextMessageBatch);
-        Assert.False(vm.CanLoadPreviousMessageBatch);
-        Assert.Contains("最后一页仍保留", vm.MessagePagingStatus);
-        Assert.Contains("刷新首屏", vm.MessagePagingStatus);
+        Assert.Equal("", vm.Error);
+        Assert.Equal(61, vm.Messages.Count);
+        var message = Assert.Single(vm.Messages, item => item.Id == "m-10");
+        Assert.Equal(1024, message.Content.EnumerateRunes().Count());
+        Assert.True(message.HasContentPreview);
+        var body = new System.Text.StringBuilder();
+        int offset = 0;
+        while (true)
+        {
+            var part = await vm.ReadMessageBodyAsync(message, "content", offset);
+            Assert.NotNull(part);
+            Assert.InRange(part.Text.EnumerateRunes().Count(), 1, MessageBodyWorkflow.ChunkCharacters);
+            body.Append(part.Text);
+            if (part.NextOffset is null) break;
+            Assert.True(part.NextOffset > offset);
+            offset = part.NextOffset.Value;
+        }
+        Assert.Equal(full, body.ToString());
         Assert.True(vm.CanExport);
-        Assert.True(vm.CanRefreshMessages);
+        Assert.False(vm.CanLoadNextMessageBatch);
         await vm.RefreshMessagesCommand.ExecuteAsync(null);
         Assert.Equal("", vm.Error);
-        Assert.Equal(original, vm.Messages);
+        Assert.Null(await vm.ReadMessageBodyAsync(message, "content"));
+        Assert.Equal(50, vm.Messages.Count);
         Assert.True(vm.CanLoadNextMessageBatch);
     }
 
