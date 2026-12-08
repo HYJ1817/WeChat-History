@@ -64,6 +64,9 @@ from wechat_memory.ai_scopes import (  # noqa: E402
     AiReadBatch, AiReadPlan, AiScopeError, AiScopeManager, RowIdentity, RowReference,
     envelope_size, estimate_document_bytes,
 )
+from wechat_memory.message_bodies import (  # noqa: E402
+    BODY_CHUNK_CHARACTERS, bounded_preview, body_chunk, validate_body_slice,
+)
 from wechat_memory.memory_paging import ImmutableMessagePageProvider, _lower_bound  # noqa: E402
 from wechat_memory.offline_import import (  # noqa: E402
     ImportedJson,
@@ -112,6 +115,7 @@ class _KeywordPageState:
     source: str
     criteria: KeywordSearchCriteria
     generations: Any
+    body_preview: bool = False
 
 
 @dataclass(frozen=True)
@@ -562,7 +566,7 @@ def handle_hello(payload: dict[str, Any], context: Context) -> dict[str, Any]:
         "demo", "wechat4", "offline_json", "accounts", "message_search", "message_pagination",
         "markdown_export", "json_export", "pdf_export", "png_pages",
         "image_recovery", "voice_transcribe", "tasks", "scenes", "delivery",
-        "progress_events", "global_message_search", "message_context",
+        "progress_events", "global_message_search", "message_context", "message_body_chunks",
     ]
     for capability in ("message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"):
         if any(capability in items for items in source_capabilities.values()):
@@ -726,6 +730,7 @@ def handle_list_conversations(payload: dict[str, Any], context: Context) -> dict
 
 def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, Any]:
     source_name = _source_kind(payload)
+    body_preview = _bool_arg(payload, "bodyPreview")
     start = _date_arg(payload, "startDate")
     end = _date_arg(payload, "endDate")
     offset = _int_arg(payload, "offset", 0, 0, 1_000_000_000)
@@ -749,7 +754,7 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
         page = selected[offset:offset + limit]
         next_offset = offset + len(page)
         return {
-            "items": _memory_preview_json(context, "demo", conversation, page),
+            "items": _memory_preview_json(context, "demo", conversation, page, body_preview=body_preview),
             "total": len(selected),
             "nextOffset": next_offset if next_offset < len(selected) else None,
         }
@@ -762,7 +767,7 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
         page = selected[offset:offset + limit]
         next_offset = offset + len(page)
         return {
-            "items": _memory_preview_json(context, "offline", conversation, page),
+            "items": _memory_preview_json(context, "offline", conversation, page, body_preview=body_preview),
             "total": len(selected),
             "nextOffset": next_offset if next_offset < len(selected) else None,
         }
@@ -776,6 +781,8 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
     for item, reference in zip(items, getattr(page, "row_references", ())):
         if reference is not None:
             item["rowToken"] = context.ai_scopes.register_row("wechat4", context.source_session_id, reference)
+    if body_preview:
+        items = [bounded_preview(item) if item.get("rowToken") else item for item in items]
     return {"items": items, "total": page.total, "nextOffset": page.next_offset}
 
 
@@ -785,7 +792,7 @@ def handle_get_messages(payload: dict[str, Any], context: Context) -> dict[str, 
 
 _CURSOR_REQUEST_KEYS = {
     "source", "sourceSessionId", "conversationId", "startDate", "endDate", "query", "order",
-    "limit", "pageSessionId", "cursor",
+    "limit", "pageSessionId", "cursor", "bodyPreview",
 }
 
 
@@ -855,6 +862,7 @@ def _cursor_page_result(
     first_page: bool = False,
     context: Context | None = None,
     source_name: str | None = None,
+    body_preview: bool = False,
 ) -> dict[str, Any]:
     items = getattr(page, "items", None)
     total = getattr(page, "total", None)
@@ -936,7 +944,7 @@ def _cursor_page_result(
             if reference is not None:
                 serialized["rowToken"] = context.ai_scopes.register_row(source_name,
                     context.source_session_id, reference)
-        serialized_items.append(serialized)
+        serialized_items.append(bounded_preview(serialized) if body_preview and serialized.get("rowToken") else serialized)
 
     result = {
         "items": serialized_items,
@@ -963,22 +971,23 @@ def handle_get_messages_page(payload: dict[str, Any], context: Context) -> dict[
         raise WorkerError("INVALID_ARGUMENT", "分页请求包含不支持的字段。")
     continuation = "pageSessionId" in payload or "cursor" in payload
     allowed = (
-        {"source", "sourceSessionId", "pageSessionId", "cursor", "limit"}
+        {"source", "sourceSessionId", "pageSessionId", "cursor", "limit", "bodyPreview"}
         if continuation else
-        {"source", "sourceSessionId", "conversationId", "startDate", "endDate", "query", "order", "limit"}
+        {"source", "sourceSessionId", "conversationId", "startDate", "endDate", "query", "order", "limit", "bodyPreview"}
     )
     if set(payload) - allowed:
         page_id = payload.get("pageSessionId")
         if isinstance(page_id, str) and page_id.startswith(KEYWORD_SESSION_PREFIX):
             raise WorkerError("PAGE_CRITERIA_CHANGED", "关键词续页不能更改会话或筛选条件，请重新查询。", True)
         raise WorkerError("INVALID_ARGUMENT", "续页请求不能更改会话或筛选条件。")
+    body_preview = _bool_arg(payload, "bodyPreview")
     limit = _int_arg(payload, "limit", DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE)
     if continuation:
         page_session_id = _cursor_token(payload, "pageSessionId")
         cursor = _cursor_token(payload, "cursor")
         if page_session_id.startswith(KEYWORD_SESSION_PREFIX):
             source_name = _require_keyword_source(payload, context)
-            return _continue_keyword_page(context, source_name, page_session_id, cursor, limit)
+            return _continue_keyword_page(context, source_name, page_session_id, cursor, limit, body_preview=body_preview)
     elif payload.get("query") is not None:
         source_name = _require_keyword_source(payload, context)
         return _first_keyword_page(payload, context, source_name, limit)
@@ -992,7 +1001,8 @@ def handle_get_messages_page(payload: dict[str, Any], context: Context) -> dict[
             cursor,
             limit=limit,
         )
-        return _cursor_page_result(page, limit, page_session_id, context=context, source_name=_source_name)
+        return _cursor_page_result(page, limit, page_session_id, context=context, source_name=_source_name,
+                                   body_preview=body_preview)
 
     conversation_id = payload.get("conversationId")
     if not isinstance(conversation_id, str) or not conversation_id.strip() or len(conversation_id) > 1024:
@@ -1012,7 +1022,8 @@ def handle_get_messages_page(payload: dict[str, Any], context: Context) -> dict[
         order=order,
         limit=limit,
     )
-    return _cursor_page_result(page, limit, first_page=True, context=context, source_name=_source_name)
+    return _cursor_page_result(page, limit, first_page=True, context=context, source_name=_source_name,
+                               body_preview=body_preview)
 
 
 def _require_keyword_source(payload: dict[str, Any], context: Context) -> str:
@@ -1047,11 +1058,15 @@ def _memory_keyword_generations(context: Context, source: str) -> dict[str, Any]
 
 
 def _memory_keyword_documents(conversation: Any, source: str, lower: datetime | None,
-                              upper: datetime | None, deadline: float):
+                              upper: datetime | None, deadline: float, query: str | None = None):
+    needle = query.casefold() if query is not None else None
     for index, item in enumerate(conversation.messages):
         if _time.monotonic() >= deadline:
             raise SearchError("SEARCH_BUDGET_EXCEEDED", "关键词检索超过时间预算，请缩小日期范围。", True)
         if (lower is not None and item.timestamp < lower) or (upper is not None and item.timestamp >= upper):
+            continue
+        if needle is not None and not any(needle in value.casefold() for value in (item.sender, item.content, item.kind)):
+            yield None  # Count the candidate without allocating an unused row identity.
             continue
         # Preserve _filter_query's predicate over the imported content, but
         # cache the existing wire display (images remain safe placeholders).
@@ -1103,24 +1118,26 @@ def _first_keyword_page(payload: dict[str, Any], context: Context, source: str, 
     if source == "wechat4":
         documents = _require_wechat(context).iter_keyword_documents(
             conversation_id, int(lower.timestamp()) if lower else None, int(upper.timestamp()) if upper else None,
-            deadline=deadline, generations=generations,
+            deadline=deadline, generations=generations, query=query,
         )
     else:
         conversation = _find_demo_conversation(_memory_search_conversations(context, source), payload)
         generations = _memory_keyword_generations(context, source)
-        documents = _memory_keyword_documents(conversation, source, lower, upper, deadline)
+        documents = _memory_keyword_documents(conversation, source, lower, upper, deadline, query)
     _prune_keyword_states(context)
     context.emit_progress(0, 1, "正在完整匹配当前会话；首次查询可能需要较长时间")
+    body_preview = _bool_arg(payload, "bodyPreview")
     entries, total, candidates = scan_keyword_documents(
         documents, query, order, deadline=deadline, max_candidates=MAX_EXPORT_MESSAGES,
+        preview=bounded_preview if body_preview else None,
     )
     session = context.keyword_page_cache.create(
         source, context.source_session_id, entries, total, candidates, generations, criteria,
     )
-    context.keyword_page_states[session.page_session_id] = _KeywordPageState(source, criteria, generations)
+    context.keyword_page_states[session.page_session_id] = _KeywordPageState(source, criteria, generations, body_preview)
     _prune_keyword_states(context)
     try:
-        result = _continue_keyword_page(context, source, session.page_session_id, None, limit)
+        result = _continue_keyword_page(context, source, session.page_session_id, None, limit, body_preview=body_preview)
     except Exception:
         context.keyword_page_cache.discard(session.page_session_id)
         context.keyword_page_states.pop(session.page_session_id, None)
@@ -1130,12 +1147,14 @@ def _first_keyword_page(payload: dict[str, Any], context: Context, source: str, 
 
 
 def _continue_keyword_page(context: Context, source: str, page_session_id: str,
-                           cursor: str | None, limit: int) -> dict[str, Any]:
+                           cursor: str | None, limit: int, *, body_preview: bool = False) -> dict[str, Any]:
     _prune_keyword_states(context)
     state = context.keyword_page_states.get(page_session_id)
     if state is None:
         raise WorkerError("PAGE_EXPIRED", "关键词分页已过期或被释放，请重新查询。", True)
     try:
+        if body_preview != state.body_preview:
+            raise WorkerError("PAGE_CRITERIA_CHANGED", "续页不能更改正文预览模式，请重新查询。")
         if source == "wechat4":
             _require_wechat(context).validate_keyword_generations(state.generations)
             generations = state.generations
@@ -1156,6 +1175,8 @@ def _continue_keyword_page(context: Context, source: str, page_session_id: str,
         for item, reference in zip(result["items"], references):
             if reference is not None:
                 item["rowToken"] = context.ai_scopes.register_row(source, context.source_session_id, reference)
+            elif "contentLength" in item or "transcriptLength" in item:
+                raise WorkerError("PAGE_RESPONSE_INVALID", "正文预览缺少可验证的物理消息引用。")
         return result
     except Exception:
         # A changed/unreadable source or changed criteria must not leave a
@@ -1309,6 +1330,36 @@ def handle_search_messages(payload: dict[str, Any], context: Context) -> dict[st
     return result
 
 
+def handle_get_message_body(payload: dict[str, Any], context: Context) -> dict[str, Any]:
+    if ("source" not in payload or set(payload) - {
+            "source", "sourceSessionId", "rowToken", "field", "bodyHash", "offset", "limit"}):
+        raise WorkerError("INVALID_ARGUMENT", "正文请求须使用消息引用，不能携带路径或物理位置。")
+    source = _require_search_source(payload, context)
+    token = _search_token(payload, "rowToken")
+    field, expected_hash = payload.get("field"), payload.get("bodyHash")
+    offset = _int_arg(payload, "offset", 0, 0, (1 << 31) - 1)
+    limit = _int_arg(payload, "limit", BODY_CHUNK_CHARACTERS, 1, BODY_CHUNK_CHARACTERS)
+    # Validate all caller-controlled slice inputs before any source I/O.
+    validate_body_slice(field, expected_hash, offset, limit)
+    reference = context.ai_scopes.resolve_row(token, source, context.source_session_id)
+    if source == "wechat4":
+        message = _require_wechat(context).read_preview_identity(reference.identity, reference.version)
+    else:
+        provider = _MemoryAiSource(context, source)
+        plan = provider.prepare(reference.identity.conversation_id, None, None, selection=True)
+        if provider.version_key(plan.version) != provider.version_key(reference.version):
+            raise WorkerError("MESSAGE_BODY_CHANGED", "消息来源已变化，请刷新列表后重新打开。")
+        provider.validate(plan)
+        provider.read_identity(plan, reference.identity)
+        conversation = provider._conversation(plan)
+        item = conversation.messages[reference.identity.locator.index]
+        message = _offline_message_json(item) if source == "offline" else _demo_message_json(item)
+        provider.validate(plan)
+    result = body_chunk(message, field, expected_hash, offset, limit)
+    result.update(sourceSessionId=context.source_session_id, rowToken=token)
+    return result
+
+
 def handle_get_message_context(payload: dict[str, Any], context: Context) -> dict[str, Any]:
     source = _require_search_source(payload, context)
     if set(payload) - {"source", "sourceSessionId", "searchId", "hitId", "before", "after"}:
@@ -1375,7 +1426,7 @@ class _MemoryAiSource:
         return _memory_verified_context(self.ctx, self.source, identity, before, after)
 
 
-def _memory_preview_json(context, source, conversation, selected):
+def _memory_preview_json(context, source, conversation, selected, *, body_preview=False):
     # Bind by actual snapshot index/object identity, never by message.id or equality.
     indices = {id(item): index for index, item in enumerate(conversation.messages)}
     result = []
@@ -1389,7 +1440,7 @@ def _memory_preview_json(context, source, conversation, selected):
             version = {**version, "snapshot": id(conversation)}
         serialized["rowToken"] = context.ai_scopes.register_row(source, context.source_session_id,
             RowReference(RowIdentity.from_document(document), version))
-        result.append(serialized)
+        result.append(bounded_preview(serialized) if body_preview else serialized)
     return result
 
 
@@ -2273,6 +2324,7 @@ HANDLERS = {
     "get_messages": handle_get_messages,
     "get_messages_page": handle_get_messages_page,
     "search_messages": handle_search_messages,
+    "get_message_body": handle_get_message_body,
     "get_message_context": handle_get_message_context,
     "prepare_ai_scope": handle_prepare_ai_scope,
     "get_ai_scope_page": handle_get_ai_scope_page,
@@ -2404,7 +2456,7 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                 command = payload.get("command")
                 if not isinstance(command, str) or command not in HANDLERS:
                     raise WorkerError("UNKNOWN_COMMAND", "不支持的命令。")
-                if command in {"search_messages", "get_message_context", "get_messages_page", "prepare_ai_scope", "get_ai_scope_page", "get_ai_message_context", "release_ai_scope"} and len(request_id.encode("utf-8")) > 256:
+                if command in {"search_messages", "get_message_context", "get_message_body", "get_messages_page", "prepare_ai_scope", "get_ai_scope_page", "get_ai_message_context", "release_ai_scope"} and len(request_id.encode("utf-8")) > 256:
                     raise WorkerError("INVALID_ARGUMENT", "请求标识超过长度上限。")
                 body = payload.get("payload", {})
                 if not isinstance(body, dict):

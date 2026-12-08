@@ -105,7 +105,7 @@ public partial class MainViewModel
         try
         {
             candidate = await _messagePagingWorkflow.KeywordFirstPageAsync(
-                worker, CurrentSource, session, conversation.Id, range, query, "desc");
+                worker, CurrentSource, session, conversation.Id, range, query, "desc", HasMessageBodyCapability);
         }
         catch (WorkerException error) when (IsCursorCompatibilityFailure(error))
         {
@@ -137,7 +137,8 @@ public partial class MainViewModel
         MessagePageWindow candidate;
         try
         {
-            candidate = await _messagePagingWorkflow.FirstPageAsync(worker, CurrentSource, session, conversation.Id, range);
+            candidate = await _messagePagingWorkflow.FirstPageAsync(worker, CurrentSource, session, conversation.Id, range,
+                HasMessageBodyCapability);
         }
         catch (WorkerException error) when (IsCursorCompatibilityFailure(error))
         {

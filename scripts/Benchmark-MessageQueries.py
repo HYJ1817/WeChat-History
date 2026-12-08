@@ -496,19 +496,28 @@ def prepare_keyword_session(
     deadline = time.monotonic() + config["timeout"]
     documents = source.iter_keyword_documents(
         conversation, None, None, deadline=deadline, generations=generations,
+        query=query if config.get("keyword_prefilter", False) else None,
     )
 
     def counted_documents() -> Any:
         try:
             for document in documents:
                 metrics.inc("keyword_documents_yielded")
+                if document is not None:
+                    metrics.inc("keyword_identities_built")
                 yield document
         finally:
             documents.close()
 
+    preview = None
+    if config.get("body_preview", False):
+        # Production wire preview hook, applied after full-text matching.
+        from wechat_memory.message_bodies import bounded_preview
+        preview = bounded_preview
     scan_started = time.perf_counter_ns()
     entries, total, candidates = search.scan_keyword_documents(
         counted_documents(), query, "desc", deadline=deadline, max_candidates=source_module.MAX_MESSAGES,
+        preview=preview,
     )
     if phase_times is not None:
         phase_times["scan_keyword_documents_ms"] = (time.perf_counter_ns() - scan_started) / 1e6
@@ -1503,6 +1512,8 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--media-percent", type=int, default=20)
     parser.add_argument("--repeats", type=int, default=2)
     parser.add_argument("--timeout", type=float, default=20.0, help="harness search deadline; does not change production B1 deadline")
+    parser.add_argument("--keyword-prefilter", action="store_true", help="use production early keyword matching before building row fingerprints; default retains the eager comparison path")
+    parser.add_argument("--body-preview", action="store_true", help="retain the production 1024-character wire preview in keyword snapshots instead of full bodies; matching always uses full bodies")
     parser.add_argument("--no-tracemalloc", action="store_true", help="lower instrumentation overhead; peak Python allocation becomes null")
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
     parser.add_argument("--output", type=Path, help="optional NEW JSON file; never overwritten; fixtures are not retained")

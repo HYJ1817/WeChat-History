@@ -282,6 +282,16 @@ class AiScopeManager:
         self._row_bytes += size
         return token
 
+    def resolve_row(self, token: str, source: str, source_session_id: str) -> RowReference:
+        """Resolve an issued local row reference; this grants no AI scope or network consent."""
+        self.purge()
+        row = self.rows.get(token)
+        if row is None:
+            raise AiScopeError("MESSAGE_REFERENCE_EXPIRED", "消息引用已过期或被释放，请刷新列表。")
+        if row.source != source or row.source_session_id != source_session_id:
+            raise AiScopeError("MESSAGE_REFERENCE_INVALID", "消息引用不属于当前数据源。")
+        return row.reference
+
     def start(self, provider: AiSource, source: str, source_session_id: str,
               conversation_id: str, mode: str, start_date: str | None, end_date: str | None,
               lower: int | None, upper: int | None, row_tokens: list[str] | None,

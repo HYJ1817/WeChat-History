@@ -18,6 +18,12 @@ public record MessageProjection
     [JsonPropertyName("truncated")] public bool? Truncated { get; init; }
     [JsonPropertyName("omittedCount")] public int? OmittedCount { get; init; }
     [JsonPropertyName("rowToken")] public string? RowToken { get; init; }
+    [JsonPropertyName("contentLength")] public int? ContentLength { get; init; }
+    [JsonPropertyName("contentHash")] public string? ContentHash { get; init; }
+    [JsonPropertyName("transcriptLength")] public int? TranscriptLength { get; init; }
+    [JsonPropertyName("transcriptHash")] public string? TranscriptHash { get; init; }
+    [JsonIgnore] public bool HasContentPreview => ContentLength is > 0 && RowToken is not null;
+    [JsonIgnore] public bool HasTranscriptPreview => TranscriptLength is > 0 && RowToken is not null;
 
     public MessageProjection() { }
 
@@ -29,6 +35,8 @@ public record MessageProjection
         QuoteSummary = other.QuoteSummary; QuoteSender = other.QuoteSender;
         ForwardItems = other.ForwardItems; ParseStatus = other.ParseStatus;
         Truncated = other.Truncated; OmittedCount = other.OmittedCount;
+        ContentLength = other.ContentLength; ContentHash = other.ContentHash;
+        TranscriptLength = other.TranscriptLength; TranscriptHash = other.TranscriptHash;
     }
 
     public static string KindLabelFor(string? displayKind, string kind) => displayKind switch

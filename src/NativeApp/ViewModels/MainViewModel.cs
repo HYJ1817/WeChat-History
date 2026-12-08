@@ -797,12 +797,12 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
                 worker, conversation, range, query, epoch, targetConversation is not null)) return;
         if (!more && await TryFetchCursorFirstAsync(worker, conversation, range, query, epoch, targetConversation is not null)) return;
         int offset = more ? _nextOffset ?? 0 : 0;
-        var result = (await worker.RequestAsync("get_messages", new
+        var result = (await worker.RequestAsync("get_messages", MessagePagingWorkflow.PreviewPayload(new
         {
             source = CurrentSource, conversationId = conversation.Id,
             startDate = range.StartDate, endDate = range.EndDate,
             query, order = "desc", offset, limit = 50
-        })).Deserialize<MessageResult>(Protocol.Json) ?? throw new WorkerException("PROTOCOL_ERROR", "消息列表格式不正确。");
+        }, HasMessageBodyCapability))).Deserialize<MessageResult>(Protocol.Json) ?? throw new WorkerException("PROTOCOL_ERROR", "消息列表格式不正确。");
         EnsureMessageRequestCurrent(worker, conversation, range, query, epoch, targetConversation is not null);
         if (result.Items is null || result.Total < offset || result.Items.Count > 50 ||
             result.Items.Count > result.Total - offset ||

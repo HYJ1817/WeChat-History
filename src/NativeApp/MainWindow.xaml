@@ -159,8 +159,14 @@
           <TextBlock Text="{x:Bind TimeLabel}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
           <TextBlock Text="{x:Bind FocusLabel}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Center"/>
          </StackPanel>
-         <TextBlock Grid.Row="1" Text="{x:Bind Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-         <TextBlock Grid.Row="2" Text="{x:Bind Transcript}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind HasTranscript}"/>
+         <StackPanel Grid.Row="1" Spacing="4">
+          <TextBlock Text="{x:Bind Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+          <Button Content="正文较长 · 分段阅读完整内容…" Click="ReadMessageBody_Click" Tag="content" Visibility="{x:Bind HasContentPreview}" HorizontalAlignment="Left" AutomationProperties.AutomationId="ReadFullMessageButton"/>
+         </StackPanel>
+         <StackPanel Grid.Row="2" Spacing="4" Visibility="{x:Bind HasTranscript}">
+          <TextBlock Text="{x:Bind Transcript}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+          <Button Content="转写较长 · 分段阅读完整转写…" Click="ReadMessageBody_Click" Tag="transcript" Visibility="{x:Bind HasTranscriptPreview}" HorizontalAlignment="Left" AutomationProperties.AutomationId="ReadFullTranscriptButton"/>
+         </StackPanel>
          <Button Grid.Row="3" Content="{x:Bind AttachmentLabel}" Click="OpenAttachment_Click" HorizontalAlignment="Left" Padding="8,2" FontSize="12" Visibility="{x:Bind HasAttachment}"/>
          <local:MessageCardView Grid.Row="4" CardProjection="{x:Bind}"/>
         </Grid>

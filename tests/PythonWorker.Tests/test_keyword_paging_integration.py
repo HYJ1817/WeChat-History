@@ -43,6 +43,23 @@ class KeywordPagingIntegrationTests(unittest.TestCase):
         self.addCleanup(self.context.search_cache.clear)
         self.addCleanup(worker._clear_keyword_pages, self.context)
 
+    def test_sparse_query_defers_fingerprints_but_counts_and_decodes_all_candidates(self):
+        self.factory.add_shard("sparse.db", {"c": [
+            {"create_time": DAY + i, "content": "Straße ﬃ" if i == 73 else "plain synthetic"}
+            for i in range(100)
+        ]}, indexed=True)
+        source = self.activate_live()
+        for query in ("STRASSE", "FFI", "absent", ""):
+            with self.subTest(query=query), \
+                    patch.object(source, "_identity_from_projection", wraps=source._identity_from_projection) as identities, \
+                    patch.object(source, "_row_to_message", wraps=source._row_to_message) as projections:
+                result = self.first(query, limit=100)
+                expected = 100 if not query else 0 if query == "absent" else 1
+                self.assertEqual(result["total"], expected)
+                self.assertEqual(result["candidateCount"], 100)
+                self.assertEqual(identities.call_count, expected)
+                self.assertEqual(projections.call_count, 100)
+
     def activate_live(self):
         source = self.factory.source()
         self.addCleanup(source.close)

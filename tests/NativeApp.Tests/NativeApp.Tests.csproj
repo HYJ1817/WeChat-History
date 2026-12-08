@@ -27,6 +27,8 @@
   <Compile Include="../../src/NativeApp/Services/OperationGate.cs" Link="Services/OperationGate.cs" />
   <Compile Include="../../src/NativeApp/Services/TaskHistoryWorkflow.cs" Link="Services/TaskHistoryWorkflow.cs" />
   <Compile Include="../../src/NativeApp/Services/GlobalSearchWorkflow.cs" Link="Services/GlobalSearchWorkflow.cs" />
+  <Compile Include="../../src/NativeApp/Services/MessageBodyWorkflow.cs" Link="Services/MessageBodyWorkflow.cs" />
+  <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.MessageBody.cs" Link="ViewModels/MainViewModel.MessageBody.cs" />
   <Compile Include="../../src/NativeApp/Services/MessagePagingWorkflow.cs" Link="Services/MessagePagingWorkflow.cs" />
   <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.MessagePaging.cs" Link="ViewModels/MainViewModel.MessagePaging.cs" />
   <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.Ai.cs" Link="ViewModels/MainViewModel.Ai.cs" />

@@ -26,20 +26,36 @@ public static class MessageProjectionReader
         {
             throw new WorkerException("PROTOCOL_ERROR", "消息展示字段格式不正确。", error);
         }
-        Validate(fields);
-        return message with
+        var result = message with
         {
             DisplayKind = fields.DisplayKind, ReplyTo = fields.ReplyTo,
             QuoteSummary = fields.QuoteSummary, QuoteSender = fields.QuoteSender,
             ForwardItems = fields.ForwardItems, ParseStatus = fields.ParseStatus,
             Truncated = fields.Truncated, OmittedCount = fields.OmittedCount,
             RowToken = fields.RowToken,
+            ContentLength = fields.ContentLength, ContentHash = fields.ContentHash,
+            TranscriptLength = fields.TranscriptLength, TranscriptHash = fields.TranscriptHash,
         };
+        Validate(result);
+        return result;
     }
 
     public static void Validate(MessageProjection projection)
     {
         if (projection.RowToken is { } token && (string.IsNullOrWhiteSpace(token) || token.Length > 4096 || token.Any(char.IsControl)))
+            throw InvalidProjection();
+        void ValidateBody(int? length, string? hash)
+        {
+            if (length is null && hash is null) return;
+            if (length is null or <= 1024 || hash is null || hash.Length != 64 ||
+                hash.Any(c => !char.IsAsciiHexDigitLower(c) && !char.IsAsciiDigit(c)) || projection.RowToken is null)
+                throw InvalidProjection();
+        }
+        ValidateBody(projection.ContentLength, projection.ContentHash);
+        ValidateBody(projection.TranscriptLength, projection.TranscriptHash);
+        if (projection is ChatMessage message &&
+            (projection.ContentLength is not null && message.Content.EnumerateRunes().Count() > 1024 ||
+             projection.TranscriptLength is not null && (message.Transcript ?? "").EnumerateRunes().Count() > 1024))
             throw InvalidProjection();
         if (projection.OmittedCount is < 0 || Utf8(projection.QuoteSummary) > MaxQuoteBytes)
             throw InvalidProjection();
@@ -66,7 +82,8 @@ public static class MessageProjectionReader
     public static long DisplayBytes(MessageProjection projection)
     {
         long bytes = 64L + Utf16(projection.DisplayKind) + Utf16(projection.ReplyTo) + Utf16(projection.QuoteSummary) +
-            Utf16(projection.QuoteSender) + Utf16(projection.ParseStatus) + Utf16(projection.RowToken);
+            Utf16(projection.QuoteSender) + Utf16(projection.ParseStatus) + Utf16(projection.RowToken) +
+            Utf16(projection.ContentHash) + Utf16(projection.TranscriptHash);
         void Visit(IReadOnlyList<ForwardMessageItem>? items)
         {
             if (items is null) return;

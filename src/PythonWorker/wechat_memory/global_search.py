@@ -16,7 +16,7 @@ import secrets
 import time
 import weakref
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable
 
@@ -543,8 +543,9 @@ def _keyword_entry_cache_bytes(entry: KeywordPageEntry) -> int:
 
 
 def scan_keyword_documents(
-    documents: Iterable[SearchDocument], query: str, order: str, *, deadline: float,
+    documents: Iterable[SearchDocument | None], query: str, order: str, *, deadline: float,
     max_candidates: int | None = None,
+    preview: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
 ) -> tuple[tuple[KeywordPageEntry, ...], int, int]:
     """Collect the exact legacy keyword match set into a charged full snapshot.
 
@@ -579,14 +580,17 @@ def scan_keyword_documents(
                 scanned += 1
                 if scanned > max_candidates:
                     raise SearchError("RESULT_LIMIT_EXCEEDED", "所选范围内消息过多，请缩小日期范围。")
-                if not _keyword_matches(document.message, needle, document.keyword_content):
+                if document is None or not _keyword_matches(document.message, needle, document.keyword_content):
                     continue
-                borrowed = KeywordPageEntry(document.conversation, document.message,
-                                            document.sort_key, document.locator, document.fingerprint,
-                                            document.row_identity)
+                # Match full text first. Opt-in wire previews retain only bounded
+                # display strings; physical identities still bind the full source.
+                display = document if preview is None else replace(document, message=preview(document.message))
+                borrowed = KeywordPageEntry(display.conversation, display.message,
+                                            display.sort_key, display.locator, display.fingerprint,
+                                            display.row_identity)
                 entry_bytes = _keyword_entry_cache_bytes(borrowed)
                 reservation.resize(_SESSION_OVERHEAD_BYTES + retained_bytes + entry_bytes)
-                entries.append(_copy_keyword_entry(document))
+                entries.append(_copy_keyword_entry(display))
                 retained_bytes += entry_bytes
         finally:
             close = getattr(iterator, "close", None)

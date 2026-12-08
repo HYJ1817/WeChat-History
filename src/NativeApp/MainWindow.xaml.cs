@@ -320,6 +320,53 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private async void ReadMessageBody_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: ChatMessage message, Tag: string field }) return;
+        var first = await Vm.ReadMessageBodyAsync(message, field);
+        if (first is null) return;
+        var text = new TextBlock { Text = first.Text, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+        var position = new TextBlock { Text = first.PositionLabel, FontSize = 12 };
+        var scroll = new ScrollViewer { Content = text, MaxHeight = 420, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
+        var content = new StackPanel { Spacing = 10, MinWidth = 320, MaxWidth = 680 };
+        content.Children.Add(position);
+        content.Children.Add(scroll);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = Content.XamlRoot, Title = field == "transcript" ? "完整转写 · 分段阅读" : "完整正文 · 分段阅读",
+            Content = content, PrimaryButtonText = "下一段", SecondaryButtonText = "上一段", CloseButtonText = "关闭",
+            IsPrimaryButtonEnabled = first.NextOffset is not null, IsSecondaryButtonEnabled = false,
+            DefaultButton = ContentDialogButton.Close,
+        };
+        var current = first;
+        bool closed = false, loading = false;
+        dialog.Closed += (_, _) => { closed = true; text.Text = ""; };
+        async Task LoadAsync(ContentDialogButtonClickEventArgs args, int? offset)
+        {
+            args.Cancel = true;
+            if (loading || offset is null) return;
+            var deferral = args.GetDeferral();
+            loading = true;
+            dialog.IsPrimaryButtonEnabled = dialog.IsSecondaryButtonEnabled = false;
+            try
+            {
+                var next = await Vm.ReadMessageBodyAsync(message, field, offset.Value);
+                if (closed) return;
+                if (next is null) { position.Text = Vm.Error.Length > 0 ? Vm.Error : "消息列表已变化，请关闭后重新打开。"; return; }
+                current = next;
+                text.Text = next.Text;
+                position.Text = next.PositionLabel;
+                scroll.ChangeView(null, 0, null);
+                dialog.IsPrimaryButtonEnabled = next.NextOffset is not null;
+                dialog.IsSecondaryButtonEnabled = next.Offset > 0;
+            }
+            finally { loading = false; deferral.Complete(); }
+        }
+        dialog.PrimaryButtonClick += async (_, args) => await LoadAsync(args, current.NextOffset);
+        dialog.SecondaryButtonClick += async (_, args) => await LoadAsync(args, Math.Max(0, current.Offset - MessageBodyWorkflow.ChunkCharacters));
+        await dialog.ShowAsync();
+    }
+
     private async void OpenAttachment_Click(object sender, RoutedEventArgs e)
     {
         if (sender is not FrameworkElement { DataContext: ChatMessage message } || !message.HasAttachment) return;

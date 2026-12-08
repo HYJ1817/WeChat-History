@@ -9,7 +9,7 @@ public sealed record MessageCursorPage(
     string PageSessionId, string SourceSessionId, IReadOnlyList<ChatMessage> Items,
     long Total, long StartIndex, string? PreviousCursor, string? NextCursor, long DisplayBytes,
     string Mode = "cursor", long? CandidateCount = null, string? Order = null,
-    string? ProjectionVersion = null)
+    string? ProjectionVersion = null, bool BodyPreview = false)
 {
     public long EndIndex => StartIndex + Items.Count;
     public bool IsKeyword => Mode == "keyword";
@@ -35,16 +35,17 @@ public sealed class MessagePagingWorkflow
     private const string SortVersion = "precise-v1";
 
     public async Task<MessagePageWindow> FirstPageAsync(IWorkerRequestClient worker, string source,
-        string sourceSessionId, string conversationId, DateRange range)
+        string sourceSessionId, string conversationId, DateRange range, bool bodyPreview = false)
     {
         ValidateSource(source, sourceSessionId);
         if (string.IsNullOrWhiteSpace(conversationId)) throw ProtocolError("缺少会话身份。");
-        var (response, limit) = await RequestCursorPageAsync(worker, requestedLimit => new
+        var (response, limit) = await RequestCursorPageAsync(worker, requestedLimit => PreviewPayload(new
         {
             source, sourceSessionId, conversationId, startDate = range.StartDate,
             endDate = range.EndDate, query = (string?)null, order = "desc", limit = requestedLimit,
-        }).ConfigureAwait(false);
-        return new MessagePageWindow([ParsePage(response, sourceSessionId, null, null, false, requestedLimit: limit)]);
+        }, bodyPreview)).ConfigureAwait(false);
+        return new MessagePageWindow([ParsePage(response, sourceSessionId, null, null, false,
+            requestedLimit: limit, bodyPreview: bodyPreview)]);
     }
 
     /// <summary>
@@ -53,19 +54,20 @@ public sealed class MessagePagingWorkflow
     /// query, while the native UI normally converts blank input to null.
     /// </summary>
     public async Task<MessagePageWindow> KeywordFirstPageAsync(IWorkerRequestClient worker, string source,
-        string sourceSessionId, string conversationId, DateRange range, string query, string order = "desc")
+        string sourceSessionId, string conversationId, DateRange range, string query, string order = "desc",
+        bool bodyPreview = false)
     {
         ValidateSource(source, sourceSessionId);
         if (string.IsNullOrWhiteSpace(conversationId)) throw ProtocolError("缺少会话身份。");
         if (query is null) throw new WorkerException("INVALID_ARGUMENT", "关键词必须是字符串。");
         if (order is not ("asc" or "desc")) throw new WorkerException("INVALID_ARGUMENT", "消息顺序无效。");
-        var response = await worker.RequestAsync("get_messages_page", new
+        var response = await worker.RequestAsync("get_messages_page", PreviewPayload(new
         {
             source, sourceSessionId, conversationId, startDate = range.StartDate,
             endDate = range.EndDate, query, order, limit = PageSize,
-        }, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+        }, bodyPreview), TimeSpan.FromSeconds(60)).ConfigureAwait(false);
         return new MessagePageWindow([ParsePage(response, sourceSessionId, null, null, false,
-            expectedMode: "keyword", expectedOrder: order)]);
+            expectedMode: "keyword", expectedOrder: order, bodyPreview: bodyPreview)]);
     }
 
     public async Task<MessagePageWindow> NavigateAsync(IWorkerRequestClient worker, string source,
@@ -75,14 +77,14 @@ public sealed class MessagePagingWorkflow
         ValidateSource(source, edge.SourceSessionId);
         string cursor = (previous ? edge.PreviousCursor : edge.NextCursor)
             ?? throw ProtocolError("没有可加载的消息批次。");
-        var (response, limit) = await RequestCursorPageAsync(worker, requestedLimit => new
+        var (response, limit) = await RequestCursorPageAsync(worker, requestedLimit => PreviewPayload(new
         {
             source, sourceSessionId = edge.SourceSessionId, pageSessionId = edge.PageSessionId,
             cursor, limit = requestedLimit,
-        }, allowSizeRetry: !edge.IsKeyword).ConfigureAwait(false);
+        }, edge.BodyPreview), allowSizeRetry: !edge.IsKeyword).ConfigureAwait(false);
         var page = ParsePage(response, edge.SourceSessionId, edge.PageSessionId, edge, previous, cursor,
             expectedMode: edge.Mode, expectedOrder: edge.Order, expectedProjectionVersion: edge.ProjectionVersion,
-            expectedCandidateCount: edge.CandidateCount, requestedLimit: limit);
+            expectedCandidateCount: edge.CandidateCount, requestedLimit: limit, bodyPreview: edge.BodyPreview);
         var pages = window.Pages.ToList();
         if (previous) pages.Insert(0, page);
         else pages.Add(page);
@@ -94,6 +96,15 @@ public sealed class MessagePagingWorkflow
             pages.RemoveAt(discard);
         }
         return new MessagePageWindow(pages.ToArray());
+    }
+
+    internal static object PreviewPayload(object payload, bool preview)
+    {
+        if (!preview) return payload; // Do not send unknown keys to older workers.
+        var fields = JsonSerializer.SerializeToElement(payload, Protocol.Json)
+            .Deserialize<Dictionary<string, object?>>(Protocol.Json)!;
+        fields["bodyPreview"] = true;
+        return fields;
     }
 
     private static async Task<(JsonElement Response, int Limit)> RequestCursorPageAsync(
@@ -129,7 +140,7 @@ public sealed class MessagePagingWorkflow
         string? pageSessionId, MessageCursorPage? edge, bool previous, string? usedCursor = null,
         string expectedMode = "cursor", string? expectedOrder = null,
         string? expectedProjectionVersion = null, long? expectedCandidateCount = null,
-        int requestedLimit = PageSize)
+        int requestedLimit = PageSize, bool bodyPreview = false)
     {
         RequireObject(response);
         if (Encoding.UTF8.GetByteCount(response.GetRawText()) > MaxResponseBytes ||
@@ -190,7 +201,7 @@ public sealed class MessagePagingWorkflow
         // Duplicate public IDs and equal timestamps are legitimate physical rows.
         // Never deduplicate or re-sort the worker's precise-v1 order.
         return new MessageCursorPage(session, sourceSessionId, items, total, start,
-            previousCursor, nextCursor, displayBytes, mode, candidateCount, order, projectionVersion);
+            previousCursor, nextCursor, displayBytes, mode, candidateCount, order, projectionVersion, bodyPreview);
     }
 
     private static ChatMessage ParseMessage(JsonElement value)
