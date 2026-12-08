@@ -735,8 +735,8 @@ def zip_tree(staging, destination):
 
 def package(args):
     app, output, root = Path(args.accepted_app_directory).resolve(), Path(args.output_root).resolve(), Path(args.project_root).resolve()
-    if args.version != "0.4.0":
-        raise ReleaseError("This release wrapper is scoped to v0.4.0; supply the matching release templates for a later version.")
+    if args.version not in ("0.4.0", "0.4.1"):
+        raise ReleaseError("This release wrapper is scoped to v0.4.x with matching release templates; supply the templates for a later version.")
     assert_disjoint_output(app, output)
     # Input provenance/PE checks run BEFORE a compiler is invoked or output exists.
     info, source = validate_app(app, args.version, allow_dirty=args.allow_dirty_candidate)

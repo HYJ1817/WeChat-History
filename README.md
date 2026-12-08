@@ -18,6 +18,8 @@ Windows 原生的本地微信聊天记录整理与导出工具。
 
 **v0.4.0 新功能**：新增 AI 总结、信息提取和独立问答，支持明确选择 OpenAI 兼容 Chat Completions / Responses 或 Anthropic 原生 Messages，不自动回退。模型 HTTP 由 Native 发起，Python worker 只处理本地范围与引用。candidate11 验收已完成（最终源码回归、同一候选六套正式打包 UI、便携与安装器入口矩阵各自单一窗口通过）；真实服务/真实微信/干净机器/签名仍未验证。用法见 [AI 助手说明](docs/ai-assistant.md)，验收边界与披露见[验证记录](docs/final-report.md#v040-validation)。
 
+**v0.4.1 工程改进**（无新功能）：导出/归档原子性修复、引用上下文查询 232-234×、深翻页 156×、关键词首轮扫描 2.5-2.9×、正文预览快照约减半、AI 流式输出缓冲（合成 CPU helper 60.9×）、长正文按需分块读取。真实微信/真实 AI 服务/干净机器/签名仍未验证。
+
 ## 快速开始
 
 **环境**：Windows 10 build 19041+ 或 Windows 11，**x64**。发布版自带运行时，无需另装 .NET 或 Python；读取本机聊天需已安装并登录过微信 4.x，兼容性可能随微信版本变化。

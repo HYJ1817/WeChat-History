@@ -1,6 +1,6 @@
-<#
+﻿<#
 .SYNOPSIS
-Construct the v0.4.0 portable ZIP, real NSIS installer and checksums explicitly.
+Construct the v0.4.x portable ZIP, real NSIS installer and checksums explicitly.
 .DESCRIPTION
 This is packaging, not product acceptance. Supply the exact app directory chosen
 by the caller after their separate acceptance workflow. No acceptance is inferred.
@@ -28,7 +28,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputRoot,
     [Parameter(Mandatory = $true)][string]$MakensisPath,
     [Parameter(Mandatory = $true)][string]$FfmpegSourceArchivePath,
-    [Parameter(Mandatory = $true)][ValidateSet('0.4.0')][string]$Version,
+    [Parameter(Mandatory = $true)][ValidateSet('0.4.0','0.4.1')][string]$Version,
     [switch]$AllowDirtyCandidate
 )
 $ErrorActionPreference = 'Stop'
