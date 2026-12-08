@@ -1,0 +1,3 @@
+# Byte-exact checkout for license/provenance texts. Publish.ps1 verifies
+# SOURCES.json sha256+length; core.autocrlf conversion corrupts those bytes.
+LICENSES/** -text
