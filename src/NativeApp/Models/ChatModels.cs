@@ -33,6 +33,8 @@ public sealed record ChatMessage(
     public string KindLabel => KindLabelFor(DisplayKind, Kind);
     public bool HasAttachment => !string.IsNullOrWhiteSpace(AttachmentPath) && File.Exists(AttachmentPath);
     public bool HasTranscript => !string.IsNullOrWhiteSpace(Transcript);
+    public bool HasWorkspaceReference => !string.IsNullOrWhiteSpace(RowToken);
+    public bool HasVoiceActions => Kind == "voice" && HasWorkspaceReference;
     public string AttachmentLabel => HasAttachment ? "打开已恢复图片" : "";
     [JsonIgnore] public string ContextFocusName { get; init; } = "搜索命中";
     public string FocusLabel => IsContextFocus ? ContextFocusName : "";
@@ -41,7 +43,7 @@ public sealed record ChatMessage(
 public sealed record ConversationResult(List<Conversation> Items, string? SourceSessionId = null);
 public sealed record MessageResult(List<ChatMessage> Items, int Total, int? NextOffset);
 
-public sealed record GlobalSearchCriteria(string Query, string? StartDate, string? EndDate, string Order)
+public sealed record GlobalSearchCriteria(string Query, string? StartDate, string? EndDate, string Order, bool IncludeTranscripts = false)
 {
     public bool IsExecutable => !string.IsNullOrWhiteSpace(Query);
 }
@@ -462,7 +464,47 @@ public sealed record VoiceStatus(string Model, bool Installed, bool ComponentAva
         (Installed ? "语音模型已就绪 · 连接时未启用语音" : "语音未启用");
 }
 public sealed record PrepareModelResult(bool Ready, string Model);
-public sealed record TranscribeResult(int Total, int Transcribed);
+public sealed record VoiceItemFailure(int Index, string Code)
+{
+    public string Summary => $"第 {Index} 条：" + (Code switch
+    {
+        "AUDIO_DECODE_FAILED" => "音频解码失败", "AUDIO_UNREADABLE" => "音频无法读取", _ => "语音识别失败",
+    });
+}
+public sealed record TranscribeResult(int Total, int Transcribed, int? VoiceTotal = null, int Cached = 0,
+    int Succeeded = 0, int Failed = 0, int Empty = 0, int Unavailable = 0, int Unprocessed = 0,
+    bool Cancelled = false, string? RetryToken = null, string? ModelId = null,
+    List<VoiceItemFailure>? Failures = null, bool FailureDetailsTruncated = false)
+{
+    public static TranscribeResult Parse(JsonElement response, bool detailed, string modelId)
+    {
+        static WorkerException Invalid() => new("PROTOCOL_ERROR", "语音批次结果不完整或计数不一致，请刷新消息核实已保存的转写。");
+        TranscribeResult result;
+        try { result = response.Deserialize<TranscribeResult>(Protocol.Json) ?? throw Invalid(); }
+        catch (JsonException) { throw Invalid(); }
+        if (result.Total < 0 || result.Transcribed < 0 || result.Transcribed > result.Total) throw Invalid();
+        if (!detailed) return result;
+        foreach (string field in new[] { "total", "transcribed", "voiceTotal", "cached", "succeeded", "failed", "empty", "unavailable", "unprocessed" })
+            if (!response.TryGetProperty(field, out var number) || number.ValueKind != JsonValueKind.Number ||
+                !number.TryGetInt32(out int value) || value < 0) throw Invalid();
+        if (result.VoiceTotal is not int total || total > result.Total ||
+            (long)result.Cached + result.Succeeded + result.Failed + result.Empty + result.Unavailable + result.Unprocessed != total ||
+            result.Transcribed != result.Cached + result.Succeeded || result.ModelId != modelId ||
+            !response.TryGetProperty("cancelled", out var cancelled) || cancelled.ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            result.Unprocessed > 0 && !result.Cancelled || result.Failures is null || result.Failures.Count > 50 ||
+            result.Failures.Count != Math.Min(result.Failed, 50) || result.FailureDetailsTruncated != (result.Failed > 50)) throw Invalid();
+        if (result.Failures.Any(item => item is null || item.Index < 1 || item.Index > result.Total ||
+            item.Code is not ("AUDIO_UNREADABLE" or "AUDIO_DECODE_FAILED" or "TRANSCRIBE_FAILED")) ||
+            result.Failures.Select(item => item.Index).Distinct().Count() != result.Failures.Count) throw Invalid();
+        if (result.Failed + result.Unprocessed > 0)
+        {
+            if (string.IsNullOrWhiteSpace(result.RetryToken) || result.RetryToken.Length > 128 ||
+                result.RetryToken.Any(character => character > 127)) throw Invalid();
+        }
+        else if (result.RetryToken is not null) throw Invalid();
+        return result;
+    }
+}
 public sealed record DisconnectResult(bool Connected);
 
 /// <summary>

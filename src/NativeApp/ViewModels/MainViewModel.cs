@@ -53,6 +53,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     [ObservableProperty] public partial DateTimeOffset? GlobalStartDate { get; set; }
     [ObservableProperty] public partial DateTimeOffset? GlobalEndDate { get; set; }
     [ObservableProperty] public partial string GlobalSearchOrder { get; set; } = "desc";
+    [ObservableProperty] public partial bool GlobalIncludeTranscripts { get; set; }
     [ObservableProperty] public partial bool IsGlobalSearchMode { get; private set; }
     [ObservableProperty] public partial bool IsContextMode { get; private set; }
     [ObservableProperty] public partial string ContextSummary { get; set; } = "";
@@ -130,15 +131,15 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     public string GlobalSearchSummary => _globalSearchState.Snapshot is { } snapshot
         ? $"已载入 {snapshot.Items.Count:N0} 条。{snapshot.Summary}" : "输入关键词后执行全局搜索。";
     public string GlobalAppliedFiltersLabel => _globalSearchState.AppliedCriteria is { } criteria
-        ? $"已应用：{criteria.Query} · {criteria.StartDate ?? "不限"} 至 {criteria.EndDate ?? "不限"}（包含，UTC+08:00）· {(criteria.Order == "asc" ? "最早" : "最新")}" : "";
+        ? $"已应用：{criteria.Query} · {criteria.StartDate ?? "不限"} 至 {criteria.EndDate ?? "不限"}（包含，UTC+08:00）· {(criteria.Order == "asc" ? "最早" : "最新")}{(criteria.IncludeTranscripts ? " · 含已有语音转写" : "")}" : "";
     public string GlobalSearchStatus => _globalSearchState.IsInvalidated ? _globalSearchState.InvalidationNotice :
         GlobalSearchDirty ? "搜索条件已修改；现有结果仅供参考。重新执行后才能继续翻页或定位。" : "";
     public string GlobalCoverageNotice => _globalSearchState.Snapshot?.CoverageNotice ?? "";
     public bool CanSelectConversation => CanWork && !IsContextMode;
     public Conversation? ContextConversation { get; private set; }
     public double GlobalReturnScrollOffset => _globalReturnScrollOffset;
-    public bool CanReturnToSearch => IsGlobalSearchMode && IsContextMode && !IsAiCitationContext && CanWork;
-    public bool CanBrowseContextConversation => IsGlobalSearchMode && IsContextMode && !IsAiCitationContext && CanWork;
+    public bool CanReturnToSearch => IsGlobalSearchMode && IsContextMode && !IsAiCitationContext && !IsSavedMessageContext && CanWork;
+    public bool CanBrowseContextConversation => (IsGlobalSearchMode || IsSavedMessageContext) && IsContextMode && !IsAiCitationContext && CanWork;
     public bool CanConnect => _operationGate.CanReconnect(IsBusy, _closing);
     public bool CanConnectWechat => _operationGate.CanConnectWechat(IsBusy, _closing, IsConnected, Accounts.Count > 0);
     public bool CanImportJson => _operationGate.CanImportJson(IsBusy, _closing, _worker?.IsAvailable == true);
@@ -211,11 +212,15 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         SwitchToConversationCommand = new AsyncRelayCommand(SwitchToConversationAsync, () => CanSwitchToConversation);
         ReturnToSearchCommand = new AsyncRelayCommand(ReturnToSearchAsync, () => CanReturnToSearch);
         BrowseContextConversationCommand = new AsyncRelayCommand(BrowseContextConversationAsync, () => CanBrowseContextConversation);
+        RefreshSavedMessagesCommand = new AsyncRelayCommand(() => RefreshSavedMessagesAsync(false), () => CanUseWorkspace);
+        LoadMoreSavedMessagesCommand = new AsyncRelayCommand(() => RefreshSavedMessagesAsync(true), () => CanLoadMoreSaved);
         ExportJobCommand = new AsyncRelayCommand(ExportJobAsync, () => CanExportJob);
         SaveSceneCommand = new AsyncRelayCommand(SaveSceneAsync, () => CanSaveScene);
         DeleteSceneCommand = new AsyncRelayCommand(DeleteSceneAsync, () => CanDeleteScene);
         RefreshJobsCommand = new AsyncRelayCommand(LoadJobsAsync, () => CanManageJobs);
         TranscribeCommand = new AsyncRelayCommand(TranscribeAsync, () => CanTranscribe);
+        RetryVoiceCommand = new AsyncRelayCommand(() => RunVoiceBatchAsync(true), () => CanRetryVoice);
+        CancelVoiceCommand = new RelayCommand(CancelVoice, () => CanCancelVoice);
         RefreshVoiceCommand = new AsyncRelayCommand(RefreshVoiceStatusAsync, () => CanWork);
         PrepareVoiceCommand = new AsyncRelayCommand(PrepareVoiceModelAsync, () => CanWork);
         Status = _demoMode ? "正在准备测试数据…" : "正在检测本机微信…";
@@ -242,6 +247,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     partial void OnGlobalStartDateChanged(DateTimeOffset? value) => UpdateGlobalCriteriaState();
     partial void OnGlobalEndDateChanged(DateTimeOffset? value) => UpdateGlobalCriteriaState();
     partial void OnGlobalSearchOrderChanged(string value) => UpdateGlobalCriteriaState();
+    partial void OnGlobalIncludeTranscriptsChanged(bool value) => UpdateGlobalCriteriaState();
     partial void OnIsGlobalSearchModeChanged(bool value) => UpdateFlags();
     partial void OnIsContextModeChanged(bool value) => UpdateFlags();
     partial void OnUseWechatChanged(bool value)
@@ -345,7 +351,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         GlobalSearchQuery.Trim(),
         GlobalStartDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
         GlobalEndDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
-        GlobalSearchOrder);
+        GlobalSearchOrder, GlobalIncludeTranscripts);
 
     private void UpdateGlobalCriteriaState()
     {
@@ -358,6 +364,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void SetGlobalSource(string? sourceSessionId)
     {
+        ResetVoiceBatch();
+        GlobalIncludeTranscripts = false;
         AiSourceCommitted();
         ++_sourceEpoch;
         _globalSearchState.ActivateSource(sourceSessionId);
@@ -368,6 +376,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         finally { _suppressConversationAutoFetch = false; }
         Conversations.Clear();
         Messages.Clear();
+        ResetWorkspace();
         _nextOffset = null;
         _messageConversationId = null;
         _applied = new DateRange(null, null);
@@ -397,6 +406,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
 
     private void ClearGlobalResults()
     {
+        IsSavedMessageContext = false;
         _globalSearchState.ClearResults();
         GlobalSearchHits.Clear();
         ContextMessages.Clear();
@@ -450,6 +460,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             GlobalEndDate = null;
             GlobalSearchQuery = "";
             GlobalSearchOrder = "desc";
+            GlobalIncludeTranscripts = false;
             ClearGlobalResults();
             Status = "全局搜索条件已清除。";
             return;
@@ -465,7 +476,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             nameof(CanStartOperation), nameof(CanWork), nameof(CanExport), nameof(CanLoadMore), nameof(IsEmpty), nameof(CanManageJobs),
             nameof(SelectedTitle), nameof(CanConnect), nameof(CanConnectWechat), nameof(CanImportJson),
-            nameof(CanTranscribe), nameof(IsWechatMode), nameof(IsOfflineMode), nameof(IsDemoMode),
+            nameof(CanTranscribe), nameof(CanRetryVoice), nameof(CanCancelVoice), nameof(IsWechatMode), nameof(IsOfflineMode), nameof(IsDemoMode),
             nameof(SourceLabel), nameof(SourceModeLabel), nameof(HasGlobalSearchCapability), nameof(SourceSessionId),
             nameof(CanUseGlobalSearch), nameof(IsGlobalSearchUnavailable), nameof(CanSwitchToGlobalSearch), nameof(CanSwitchToConversation),
             nameof(CanEditGlobalFilters), nameof(CanApplyFilters), nameof(CanClearFilters), nameof(CanLoadMoreGlobal),
@@ -478,6 +489,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
             nameof(CanLoadPreviousMessageBatch), nameof(CanLoadNextMessageBatch), nameof(MessagePagingStatus),
             nameof(VisibleMessagePageCount), nameof(VisibleMessageDisplayBytes),
             nameof(CanSaveScene), nameof(CanDeleteScene), nameof(HasJobs), nameof(CanExportJob),
+            nameof(CanUseWorkspace), nameof(CanLoadMoreSaved), nameof(CanArchive),
             nameof(SelectedScenePrompt), nameof(HasScenePrompt),
         }) OnPropertyChanged(name);
         ReconnectCommand?.NotifyCanExecuteChanged(); ConnectWechatCommand?.NotifyCanExecuteChanged();
@@ -490,8 +502,10 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         SwitchToGlobalSearchCommand?.NotifyCanExecuteChanged(); SwitchToConversationCommand?.NotifyCanExecuteChanged();
         ReturnToSearchCommand?.NotifyCanExecuteChanged(); BrowseContextConversationCommand?.NotifyCanExecuteChanged();
         ExportJobCommand?.NotifyCanExecuteChanged();
+        RefreshSavedMessagesCommand?.NotifyCanExecuteChanged(); LoadMoreSavedMessagesCommand?.NotifyCanExecuteChanged();
         SaveSceneCommand?.NotifyCanExecuteChanged(); DeleteSceneCommand?.NotifyCanExecuteChanged();
         RefreshJobsCommand?.NotifyCanExecuteChanged(); TranscribeCommand?.NotifyCanExecuteChanged();
+        RetryVoiceCommand?.NotifyCanExecuteChanged(); CancelVoiceCommand?.NotifyCanExecuteChanged();
         RefreshVoiceCommand?.NotifyCanExecuteChanged(); PrepareVoiceCommand?.NotifyCanExecuteChanged();
     }
 
@@ -551,6 +565,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         {
             if (!ReferenceEquals(_worker, current)) return;
             ProgressLabel = progress.Total > 0 ? $"{progress.Label}（{progress.Current}/{progress.Total}）" : progress.Label;
+            OnPropertyChanged(nameof(CanCancelVoice));
+            CancelVoiceCommand.NotifyCanExecuteChanged();
             if (!string.IsNullOrWhiteSpace(progress.Label)) Status = progress.Label;
         });
         current.Disconnected += failure => _enqueue(() =>
@@ -839,6 +855,8 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         if (!HasGlobalSearchCapability)
             throw new WorkerException("CAPABILITY_UNAVAILABLE", "当前工作进程不支持全局搜索。");
         var criteria = CurrentGlobalCriteria();
+        if (CurrentSource == "wechat4" && criteria.IncludeTranscripts && !_workerCapabilities.Contains("voice_search_transcripts"))
+            throw new WorkerException("CAPABILITY_UNAVAILABLE", "当前工作进程不支持搜索已有语音转写，请更新完整应用后重试。");
         _ = DateRange.Create(GlobalStartDate, GlobalEndDate);
         long epoch = _sourceEpoch;
         var candidate = await _globalSearchWorkflow.SearchFirstPageAsync(worker, CurrentSource, sourceSessionId, criteria);
@@ -1007,6 +1025,7 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
         IsContextMode = false;
         IsGlobalSearchMode = false;
         _preContextConversation = null;
+        IsSavedMessageContext = false;
         OnPropertyChanged(nameof(ContextConversation));
         OnPropertyChanged(nameof(SelectedTitle));
         Status = "已恢复为单会话浏览。";

@@ -4,7 +4,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace WechatMemory.NativeApp.Services;
 
-public enum PickerOperation { ImportJson, Export, TargetFolder, ObsidianVault, AiMarkdown }
+public enum PickerOperation { ImportJson, Export, TargetFolder, ObsidianVault, AiMarkdown, Archive }
 
 /// <summary>Separate shell history per operation; demo history is also unique to this process.</summary>
 public static class PickerSettingsIdentifiers

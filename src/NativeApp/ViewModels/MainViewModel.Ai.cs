@@ -53,6 +53,7 @@ public partial class MainViewModel
     // Failed import may keep the ordinary browser intact, but it never resurrects an old AI ticket.
     private void BeginAiSourceChange()
     {
+        ResetWorkspace();
         _aiSourceChanging = true; ++_aiSourceEpoch;
         _aiBrowseReturn = null;
         Ai?.InvalidateSource();

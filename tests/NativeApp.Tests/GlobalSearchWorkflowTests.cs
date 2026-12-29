@@ -9,6 +9,24 @@ namespace NativeApp.Tests;
 public sealed class GlobalSearchWorkflowTests
 {
     [Fact]
+    public async Task TranscriptSearchIsExplicitAndContinuationCannotReplaceChoice()
+    {
+        await using var client = StartFakeWorker();
+        var recorder = new RecordingWorker(client);
+        var workflow = new GlobalSearchWorkflow();
+        var criteria = new GlobalSearchCriteria("needle", null, null, "asc", IncludeTranscripts: true);
+        var page = await workflow.SearchFirstPageAsync(recorder, "wechat4", "session-1", criteria, limit: 1);
+        Assert.True(recorder.Payloads[0].GetProperty("includeTranscripts").GetBoolean());
+        await workflow.SearchNextPageAsync(recorder, "wechat4", page, limit: 1);
+        Assert.False(recorder.Payloads[1].TryGetProperty("includeTranscripts", out _));
+        var state = new GlobalSearchSessionState();
+        state.ActivateSource("session-1");
+        state.CommitSearch(criteria, page);
+        state.UpdateCriteria(criteria with { IncludeTranscripts = false });
+        Assert.True(state.IsDirty);
+        Assert.False(state.CanNavigate);
+    }
+    [Fact]
     public async Task ProductionWorkflowUsesBoundSearchPagesAndValidatesContextThroughWorkerPipe()
     {
         await using var worker = StartFakeWorker();

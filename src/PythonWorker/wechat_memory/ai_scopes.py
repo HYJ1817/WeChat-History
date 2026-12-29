@@ -476,8 +476,8 @@ class AiScopeManager:
             state.warnings.add("部分复杂或未知类型消息未被完整解析，请核对原消息。")
         if fields["kind"] in {"image", "voice", "file"}:
             state.warnings.add("不包含媒体或附件二进制，仅使用正文、已有转写或占位文本。")
-        if state.source == "wechat4" and state.include_transcripts:
-            state.warnings.add("实时来源不读取隐藏转写缓存，本范围不包含实时语音转写。")
+        if state.source == "wechat4" and state.include_transcripts and fields["kind"] == "voice" and not transcript:
+            state.warnings.add("部分语音尚无可用的本地转写，本范围保留语音占位文本。")
 
     def _manifest(self, state: _Scope) -> dict:
         return {"scopeId": state.scope_id, "sourceSessionId": state.source_session_id,

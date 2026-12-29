@@ -18,6 +18,9 @@
   <Compile Include="../../src/NativeApp/Services/Ai/**/*.cs" Link="Services/Ai/%(RecursiveDir)%(Filename)%(Extension)" />
   <Compile Include="../../src/NativeApp/ViewModels/Ai*.cs" Link="ViewModels/%(Filename)%(Extension)" />
   <Compile Include="../../src/NativeApp/Models/ChatModels.cs" Link="Models/ChatModels.cs" />
+  <Compile Include="../../src/NativeApp/Models/WorkspaceModels.cs" Link="Models/WorkspaceModels.cs" />
+  <Compile Include="../../src/NativeApp/Services/WorkspaceWorkflow.cs" Link="Services/WorkspaceWorkflow.cs" />
+  <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.Workspace.cs" Link="ViewModels/MainViewModel.Workspace.cs" />
   <Compile Include="../../src/NativeApp/Models/MessageProjection.cs" Link="Models/MessageProjection.cs" />
   <Compile Include="../../src/NativeApp/Services/MessageProjectionReader.cs" Link="Services/MessageProjectionReader.cs" />
   <Compile Include="../../src/NativeApp/ViewModels/MessageCardViewModel.cs" Link="ViewModels/MessageCardViewModel.cs" />
@@ -39,6 +42,7 @@
   <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.cs" Link="ViewModels/MainViewModel.cs" />
   <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.Voice.cs" Link="ViewModels/MainViewModel.Voice.cs" />
   <None Include="fixtures/voice_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
+  <None Include="fixtures/workspace_real_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/fake_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/global_search_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/message_paging_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />

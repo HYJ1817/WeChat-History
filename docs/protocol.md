@@ -177,7 +177,8 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 |---|---|---|
 | `voice_status` | `{model?}` | `model`, `modelId`, `installed`, `componentAvailable`, `requiresDownload`, `connectedVoice`；只查本地文件，不下载 |
 | `prepare_voice_model` | `{consent:true,model?}` | `{ready:true,model,modelId}`；没有 `consent:true` 返回 `CONSENT_REQUIRED` |
-| `transcribe_messages` | `{source,conversationId,startDate?,endDate?,query?,model?}` | `{total,transcribed}` |
+| `transcribe_messages` | `{source,conversationId,startDate?,endDate?,query?,model?}` | 原有 `{total,transcribed}` 加批次计数、失败详情和重试令牌 |
+| `retry_voice_transcription` | `{retryToken}` | 同批次结果；沿用原来源、范围及模型，不接受替换条件 |
 
 - `hello.capabilities` 的 `voice_model_selection` 表示支持显式选择模型。`model` 为 `whisper-small`（缺省）、`tinyasr-zh`、`tinyasr-yue`，未知值返回 `INVALID_ARGUMENT`。默认 Whisper 的旧 `model:"small"` 结果字段保持兼容；`modelId` 返回完整选项 ID。
 - 模型下载到 `%LOCALAPPDATA%\WechatMemoryNative\models`；TinyASR 按固定模型 revision 放在 `tinyasr/<revision>/`。状态命令不联网，转写只加载已准备好的本地文件；缺模型返回 `MODEL_NOT_READY`，不隐式下载。`prepare_voice_model` 是唯一联网准备入口，要求 `consent:true`。
@@ -186,6 +187,14 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 - 不同模型/版本的缓存独立保留，普通浏览展示最近成功转写；切换 A→B→A 可复用 A 的结果。旧 small 缓存可读，空识别不缓存为成功。进程关闭后的缓存生命周期不变。
 - 未启用语音、缺少组件或模型时会返回固定错误码，不会静默伪造转写。
 - TinyASR 组件是显式的本地评估选项；默认发布不附带 GPL 库或权重。构建和分发边界见 [TinyASR 接入核查](research/tinyasr-integration.md)。
+
+`voice_batch_v2` 声明批次结果：`voiceTotal,cached,succeeded,failed,empty,unavailable,unprocessed,cancelled,modelId,retryToken,failures,failureDetailsTruncated`。`total` 仍为输入消息总数；`transcribed=cached+succeeded`；其余六项分类计数之和为 `voiceTotal`。单条解码/识别失败记入 `failed` 并继续后续条目；静音/空结果记入 `empty`，音频不存在记入 `unavailable`，均不写成功缓存。模型缺失、组件或缓存写入失败仍返回批次错误。`failures` 最多 50 项 `{index,code}`，index 为原批消息中从 1 开始的位置；详情不含路径/异常原文，重试覆盖全部失败项及取消时未处理项。
+
+worker 仅保留上一批次的重试令牌，30 分钟过期，绑定来源实例及原消息；新批次、切源、重连或 worker 重启后失效（`VOICE_RETRY_EXPIRED`）。重试不会读取当前新筛选来扩大范围。成功项立即缓存，重跑正常批次也可复用。转写结束包括部分失败时会清除关键词/全局搜索和 AI 范围；需重新准备检索及外发确认。
+
+`voice_cancel_v1` 表示 Native 可在自身创建的 `WECHAT_MEMORY_TEMP_ROOT/voice-cancel/<SHA256(requestId)>` 写入控制标记。路径不进入 RPC，worker 不接受客户端取消文件路径。Native 只允许当前转写/重试请求创建标记并在响应后移除。取消在逐条边界生效，等待当前音频处理结束；不会中途释放 C ABI 模型，也不关闭 worker。首次范围读取、模型加载或单条识别不能承诺立即停止；既有超时回收行为保留。模型下载本轮仍仅阶段进度，不提供该取消承诺。
+
+明确启用语音的正常读取会在账号隔离的本地 SQLite 索引中登记原始消息指纹到音频哈希的关联；文本继续使用现有转写缓存。索引位于该缓存的 `message-index/`，不修改微信数据库。已有旧缓存需要再次读取对应消息后建立关联；不会在检索时扫描/恢复音频迁移。文本写入受进程文件锁保护，记录原子替换和版本变化；正在写入的文本不能当成稳定范围，写入进程退出后已发布的完整文本仍可读取。
 
 <a id="message-query-roadmap"></a>
 
@@ -219,7 +228,7 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 - JSON 验证失败不会切换来源或改变旧令牌。`connect` 候选连接失败时现有来源/令牌保持不变。只有成功响应中的新令牌可用于新会话。
 - live 数据库快照变化、会话 TTL 到期、内存淘汰、parser/排序版本变化或 B3 媒体/转写修订，均可使既有搜索/页失效。失效后应重新从搜索/首屏开始，不把新数据接在旧结果上。多分片快照经逐片验证，不声称是跨分片同一瞬间的原子快照；签名不是对抗所有时间戳篡改的安全快照。
 
-全局搜索和上下文使用规范正文纯投影；不恢复 live 图片/语音，不访问 live 转写缓存。离线 A 搜索可搜索导入的既有 `transcript` 字段；B3 保留既有单会话 sender/content/kind 谓词，transcript 只在既有内容投影（例如 live 已启用语音时的渲染内容）中影响匹配，不额外搜索隐藏元数据。B2 普通消息预览沿用其既有媒体显示语义。
+全局搜索和上下文默认使用规范正文纯投影，不恢复 live 图片/语音，也不访问 live 转写缓存。`voice_search_transcripts` 能力允许 live 首次搜索显式传 `includeTranscripts:true`，仅通过本地关联索引读取已有转写文字，不恢复音频、解码、识别或联网；默认 false。离线 A 搜索继续可搜索导入的既有 `transcript` 字段；B3 保留既有单会话 sender/content/kind 谓词。B2 普通消息预览沿用其既有媒体显示语义。
 
 
 ### A：全局搜索与命中上下文（v0.4.0 候选实现）
@@ -232,11 +241,11 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 {"source":"wechat4","sourceSessionId":"…","query":"关键词","startDate":"2026-11-24","endDate":"2026-11-24","order":"desc","offset":0,"limit":50}
 ```
 
-允许字段仅为 `source`, `sourceSessionId`, `query`, `startDate`, `endDate`, `order`, `offset`, `limit`。`query` 必须是非空白字符串，UTF-8 编码最多 4 KiB；日期可省略或为 `null`，沿用上文 UTC+08:00 包含式日期；`order` 为 `asc` / `desc`，默认 `desc`；首次 `offset` 必须为 0，默认 0；续页 `offset` 范围 0–1,000,000,000；`limit` 默认 50，范围 1–100。A 命令的 `requestId` 最多 256 个 UTF-8 字节；`sourceSessionId`、`searchId` 和 `hitId` 必须是非空字符串，最多 128 字符。
+允许字段仅为 `source`, `sourceSessionId`, `query`, `startDate`, `endDate`, `order`, `offset`, `limit`, `includeTranscripts`。`includeTranscripts` 为布尔值，缺省 false。`query` 必须是非空白字符串，UTF-8 编码最多 4 KiB；日期可省略或为 `null`，沿用上文 UTC+08:00 包含式日期；`order` 为 `asc` / `desc`，默认 `desc`；首次 `offset` 必须为 0，默认 0；续页 `offset` 范围 0–1,000,000,000；`limit` 默认 50，范围 1–100。A 命令的 `requestId` 最多 256 个 UTF-8 字节；`sourceSessionId`、`searchId` 和 `hitId` 必须是非空字符串，最多 128 字符。
 
 成功结果字段：`searchId`, `sourceSessionId`, `items`, `total`, `resultLimit`（固定 1000）, `truncated`, `nextOffset`, `coverage`。每个命中有 `hitId`, `conversationId`, `conversationTitle`, `conversationKind`, `messageId`, `sender`, `timestamp`, `kind`, `snippet`, `matchedFields`；live 复杂消息还可带下文 C 的可选展示字段。`matchedFields` 只含 `sender`, `content`, `kind`, `transcript`。搜索续页只接受 `{source?,sourceSessionId,searchId,offset?,limit?}`；`offset` 默认 0，不能替换关键词、日期或顺序。
 
-- 匹配是 Unicode `casefold()` 后的子串匹配，字段为发送者、规范正文、消息 kind，以及当前消息投影中的 transcript；`%` 和 `_` 是普通字符，不是 SQL 通配符。A 搜索 live 来源不恢复媒体，也不读 live 转写缓存，因此该来源的 transcript 不由独立隐藏缓存字段贡献；offline 导入的既有转写可以独立匹配。匹配完整正文后才生成摘要：正文窗口最多 240 字符，边界可能另加 `…`；不含全文正文，不作为 HTML/链接执行。
+- 匹配是 Unicode `casefold()` 后的子串匹配，字段为发送者、规范正文、消息 kind，以及当前消息投影中的 transcript；`%` 和 `_` 是普通字符，不是 SQL 通配符。live 仅在显式包含转写时读取账号索引与已有转写；正文仍为占位，转写保留在独立字段。offline 导入的既有转写可以独立匹配。包含转写的搜索绑定文本/关联版本，续页和上下文不能替换该选择，版本变化返回 `SEARCH_SOURCE_CHANGED`。匹配完整正文后才生成摘要：正文窗口最多 240 字符，边界可能另加 `…`；不含全文正文，不作为 HTML/链接执行。
 - 首次请求对全部可读候选做完整有界扫描才发布结果。`total` 是完整扫描中的准确命中数；只保留所选排序的前 1000 个命中摘要及服务端 locator，`truncated` 等于 `total > 1000`。完整 locator 和投影大小在扫描阶段即时计入 A/B3 共用的查询缓存账本；计账超限时以 `SEARCH_CACHE_LIMIT` 失败、释放本次预留/已暂存资源，不发布部分结果。超过 1000 命中时仍只能翻阅这 1000 个已保留结果。续页只切内存缓存，不重扫来源；`nextOffset` 按实际发出的条数推进，受响应字节预算影响也保持连续。
 - `coverage` 精确形状为 `{complete:boolean,scannedMessages:int,partialMessages:int,truncatedMessages:int,warnings:string[]}`。非 `ok` parser 状态或规范正文截断会计入 `partialMessages`；截断另计入 `truncatedMessages`。即使没有命中也返回覆盖信息。`complete` 描述规范正文解析覆盖，不代表所有原始 XML 字段/未知结构均可搜索，也不允许不完整扫描伪报准确 total。
 - 搜索排序为稳定 `precise-v1` 并按所选方向反转全序。live A 的键为 `(epoch_microseconds, conversation.id, relative_path, table, physical_rowid)`；demo/offline 内存 A 的键为 `(datetime_microseconds, conversation.id, "memory", "messages", snapshot_index)`。Native 不重排。展示 `messageId` 可能重复，`hitId` 是服务端随机 locator 句柄，不暴露物理路径、表名或 rowid。
@@ -255,7 +264,7 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 
 若响应预算不足，先删除最远邻居并更新索引/边界标志；目标本身超过预算则返回错误，不截断或替换目标。失效/变化的 locator 不会跳转到另一行。live 上下文元数据扫描同样最多 2,000,000 条；只有选中的邻居转换正文。Native 上下文最多 41 条，并按响应字段验证会话、命中身份和 focus。
 
-全局搜索/上下文只是预览，不会把上下文片段作为完整会话交给导出或任务。它不恢复 live 图片/语音、不访问 live 转写缓存；不支持完整跨会话导出、持久索引、已删除/孤立会话恢复、OCR 或任意 XML 子字段搜索。
+全局搜索/上下文只是预览，不会把上下文片段作为完整会话交给导出或任务。它不恢复 live 图片/语音；转写需显式选中并存在本地关联。没有消息全文持久索引，不支持完整跨会话导出、已删除/孤立会话恢复、OCR 或任意 XML 子字段搜索。
 
 ### B：分页与完整范围读取（v0.4.0 候选实现）
 
@@ -412,7 +421,7 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
 
 - `mode` 仅 `conversation` / `selection`。会话模式不允许 `rowTokens`，也不允许 `query`；日期仍按 UTC+08:00 包含式边界。AI 分析会话日期范围的完整候选，不暗中继承中栏关键词。
 - 选择模式必须另带非空 `rowTokens:[…]`，全部属于当前来源的同一会话，`startDate` 与 `endDate` 必须为 `null`。任一 token 过期/无效都不能静默少选几条后继续。
-- `includeTranscripts` 是显式布尔值；仅允许既有、授权的转写文字，不触发新转写或 live 隐藏转写缓存读取。
+- `includeTranscripts` 是显式布尔值。live 选 true 时仅从账号隔离的原始消息关联读取已有转写，不恢复音频或生成新转写；旧缓存需再次正常读取相应消息后建立关联。false 不读取索引/转写缓存，语音正文也不嵌入转写。包含转写的范围绑定版本，准备中、分页或引用时变化返回 `AI_SCOPE_STALE`，需重新预览确认。
 
 续步 payload 仅为 `{source,sourceSessionId,prepareId,continuationToken}`，不能重复/替换原始筛选。每次为有界短步骤，不跨 RPC 保留活动 SQLite 事务或阻塞生成器。
 
@@ -526,3 +535,23 @@ worker 错误仍使用固定中文说明，不包含关键词、正文、账号�
 ```
 
 `tests/PythonWorker.Tests` 通过真实子进程管道执行演示链路、导出、任务/场景/投递与错误路径，不依赖 `reference/`。
+
+## 消息资料、原音播放与增量归档
+
+`hello` 的 `message_workspace_v1`、`incremental_archive_v1` 表示支持以下命令。所有命令显式携带 `source`、当前 `sourceSessionId`；响应回显 `sourceSessionId`。消息操作使用正常预览签发的 `rowToken`，不接受新的消息路径、公开 ID 定位或物理位置。带 `rowToken` 的响应回显同一个令牌，Native 还会核对来源 epoch 和当前可见消息对象。
+
+| 命令 | 附加参数 | 结果与约束 |
+|---|---|---|
+| `get_message_details` | `rowToken` | `annotation`、会话、`canPlay`/`canCorrect`、当前/原始转写、`isCorrected` 与 `transcriptRevision`；本机读取，不新增识别。 |
+| `save_message_annotation` | `rowToken`, `favorite`, `tags`, `note`, `expectedRevision` | 保存 `annotation`，按来源/账号及校验后的物理行隔离。标签最多 20 个、每个 40 字；备注最多 4000 字。新记录修订号为 null，已保存记录需匹配当前修订号，冲突返回 `LIBRARY_CONFLICT`。 |
+| `update_message_annotation` | `entryId`, `favorite`, `tags`, `note`, `expectedRevision` | 编辑已经保存的本机资料，不要求原消息可读，不修改源数据库。清空全部资料后不再出现在列表；持久库保留事务修订记录。 |
+| `list_message_annotations` | 可选 `query`（最多 200 字）, `favoritesOnly`（默认 false）, `offset`, `limit`（1–50） | `items`, `total`, `nextOffset`；搜索本机保存的消息摘要、标签和备注，不扫描来源或恢复媒体。 |
+| `open_message_annotation` | `entryId` | 重新扫描并核验对应会话物理行，返回 `conversation` 和带新 `rowToken` 的 `message`。不通过公开消息 ID 猜测；不可读或内容变化返回 `LIBRARY_MESSAGE_CHANGED`，本机备注仍保留。最多扫描 200000 条，时间预算 45 秒。 |
+| `correct_voice_transcript` | `rowToken`, `text`（非空，最多 16000 字；明确 null 表示恢复）, `expectedRevision` | 返回 `saved`, `restored`。仅本地语音来源，复查行身份和既有音频关联后原子写入账号隔离的人工覆盖，不覆盖模型记录，不恢复音频或启动模型。旧搜索、关键词和 AI 范围/行引用撤销；编辑冲突为 `VOICE_CORRECTION_CONFLICT`。 |
+| `prepare_voice_playback` | `rowToken` | 仅本地已启用语音来源；复查后按需解码，返回 `playbackId`、私有 `path`。每个 worker 最多一个活动播放文件；输入 16 MiB、输出 64 MiB 预算。Native 只接受该 worker 临时根下的 `playback/<playbackId>.wav`，不从正文推导路径。 |
+| `release_voice_playback` | `playbackId` | 停止播放并释放句柄后调用；返回 `released`。仅删除本 worker 已登记文件，未知合法令牌幂等返回。切源/退出也清理，打开中的残留文件由 Native 在 worker 退出后回收。 |
+| `archive_conversation` | `conversationId`, `outputPath`, 可选 `startDate`, `endDate`, `query`, `includeTranscripts`（默认 false） | 完整扫描显式选定范围并合并到该来源/会话的本应用增量 JSON；返回 `path`, `added`, `updated`, `unchanged`, `total`, `bytes`。日期与普通导出相同。公开 ID 可重复，独立 `archive_id` 用于去重。 |
+
+增量文件使用 JSON v2 和 `incrementalArchive` 标记（schema、来源/会话绑定、内容摘要、更新时间）。首次必须是新文件；以后只接受匹配且摘要完整的增量归档，拒绝无关文件、错源、外部编辑、当前输入 JSON 和符号链接目标。锁定后合并完整读取的结果；读取、版本验证、写入或并发锁失败时不替换旧文件。累计最多 200000 条、64 MiB，扫描预算 90 秒。不使用时间水位，范围内同时间/迟到记录仍会加入，缩小范围不会删除旧历史。更新已有记录时按本次 `includeTranscripts` 选项保留或移除转写字段；不复制媒体和本机备注。摘要不提供对主动伪造的防篡改承诺。离线导入保留 v2 的 `archive_id`，供后续归档去重。
+
+`message-library.sqlite3` 位于 Native 本机数据目录，与任务目录同级；测试可沿用显式 `jobs_dir` 参数隔离。人工校正目录在既有转写根下按账号哈希隔离。收藏默认不进入 AI；校正作为既有转写，仅在显式包含转写的范围中使用。所有未知请求字段均拒绝，磁盘错误使用固定消息，不返回底层异常文本。

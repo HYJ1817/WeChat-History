@@ -52,9 +52,11 @@ from wechat_context_exporter.sources.wechat4_media import DecryptedImageCache
 from wechat_context_exporter.sources.wechat4_voice import WeChatVoiceCache
 from wechat_context_exporter.voice import (
     VoiceTranscriptCache,
+    audio_fingerprint,
     voice_placeholder,
 )
-from .voice_backend import VoiceTranscriber, VoiceError
+from .voice_backend import VoiceTranscriber, VoiceError, UnreadableVoiceMessage
+from .transcript_index import TranscriptIndex, TranscriptGenerations
 
 from .appmsg_parser import (
     MAX_FORWARD_ENTRIES,
@@ -293,9 +295,10 @@ class _LiveLocator:
 class LiveAiSource:
     """Short-lived read transactions over a fixed, whole-conversation version set."""
 
-    def __init__(self, source) -> None:
+    def __init__(self, source, *, include_transcripts=False) -> None:
         self.source = source
         self.generation = source._page_generation
+        self.include_transcripts = include_transcripts
 
     @staticmethod
     def version_key(version):
@@ -313,6 +316,9 @@ class LiveAiSource:
         if not locations:
             raise AiScopeError("AI_SCOPE_READ_FAILED", "此会话没有可完整读取的消息表。")
         snapshots, cursor_locations, total = source._prepare_cursor_locations(locations, lower, upper)
+        versions = source.search_generations(self.include_transcripts)
+        versions.update(snapshots)
+        snapshots = versions
         state = _LiveCursorState(conversation_id, lower, upper, "asc", snapshots, cursor_locations)
         return AiReadPlan({"id": conversation.id, "title": conversation.name, "kind": conversation.kind.value},
                           snapshots, state, total)
@@ -326,6 +332,7 @@ class LiveAiSource:
         if actual != expected:
             raise AiScopeError("AI_SCOPE_STALE", "AI 消息分片集合已变化，请重新准备。")
         self.source._validate_cursor_generations(plan.version)
+        self.source._validate_transcript_generations(plan.version)
 
     def read_batch(self, plan, boundary, limit, *, check_budget):
         source, state = self.source, plan.state
@@ -360,7 +367,7 @@ class LiveAiSource:
                 if row is None or epoch_microseconds(row["create_time"]) != key[0]:
                     raise AiScopeError("AI_SCOPE_STALE", "AI 消息物理位置已变化。")
                 document = source._search_document(conversation, location.relative_path,
-                    location.table, row, own_ids[location.relative_path])
+                    location.table, row, own_ids[location.relative_path], include_transcripts=self.include_transcripts)
                 batch_bytes += estimate_document_bytes(document)
                 check_budget(batch_bytes + metadata_bytes)
                 documents.append(document)
@@ -384,7 +391,8 @@ class LiveAiSource:
             if row is None:
                 raise AiScopeError("AI_SCOPE_STALE", "AI 引用的原消息已消失。")
             document = self.source._search_document(self.source._conversations_by_id(locator.conversation_id),
-                locator.relative_path, locator.table, row, reader.own_sender_id(self.source._own_wxid))
+                locator.relative_path, locator.table, row, reader.own_sender_id(self.source._own_wxid),
+                include_transcripts=self.include_transcripts)
             verify_document_identity(identity, document)
         self.validate(plan)
         return document
@@ -574,6 +582,8 @@ class WeChat4Source:
         self._images: DecryptedImageCache | None = None
         self._voices: WeChatVoiceCache | None = None
         self._transcripts: VoiceTranscriptCache | None = None
+        self._transcript_index: TranscriptIndex | None = None
+        self._indexed_cache: VoiceTranscriptCache | None = None
         self._temp = PrivateTempRoot()
         self._connected = False
         self._page_generation = 0
@@ -708,7 +718,7 @@ class WeChat4Source:
                 self.image_key_available = False
         if enable_voice:
             self._voices = WeChatVoiceCache(self._databases, account.id, root=root / "voice-audio")
-            self._transcripts = VoiceTranscriptCache(root=root / "voice-transcripts")
+            self._transcripts = VoiceTranscriptCache(root=root / "voice-transcripts", correction_namespace=account.id)
             self.voice_available = True
         self.capabilities = {"images": self.image_key_available, "voice": self.voice_available}
         self._connected = True
@@ -1288,6 +1298,12 @@ class WeChat4Source:
             if audio_path is not None:
                 model_type = MessageType.VOICE
                 transcript = self._transcripts.load(audio_path) if self._transcripts else None
+                index, _ = self._transcript_store()
+                if index is not None:
+                    try:
+                        index.bind(self._voice_row_key(conversation.id, source_database, row), audio_fingerprint(audio_path))
+                    except (OSError, sqlite3.Error, ValueError):
+                        raise SourceFailure("TRANSCRIPT_INDEX_UNAVAILABLE", "已有转写索引无法更新，请检查磁盘和目录权限。", True) from None
                 rendered = transcript or voice_placeholder(duration_ms, True)
             else:
                 model_type = MessageType.SYSTEM if enrich_media else MessageType.VOICE
@@ -1312,7 +1328,8 @@ class WeChat4Source:
             raise SourceFailure("WECHAT_DB_UNSUPPORTED", "消息时间精度或取值不受当前读取方式支持。") from None
         source_id = Path(source_database).stem
         message_id = str(server_id) if server_id else f"{conversation.id}:{source_id}:{local_id}"
-        message = Message(
+        message_class = UnreadableVoiceMessage if kind == 34 and audio_path is None and enrich_media else Message
+        message = message_class(
             id=message_id,
             conversation_id=conversation.id,
             sender=sender,
@@ -1476,6 +1493,55 @@ class WeChat4Source:
         for relative, snapshot in generations.items():
             if not self._databases.is_snapshot_current(relative, snapshot):
                 raise SourceFailure("SEARCH_SOURCE_CHANGED", "微信数据已变化，请重新搜索。", True)
+        self._validate_transcript_generations(generations)
+
+    def _transcript_store(self):
+        cache = self._transcripts if isinstance(self._transcripts, VoiceTranscriptCache) else self._indexed_cache
+        if cache is None:
+            if self._account is None:
+                return None, None
+            cache = self._indexed_cache = VoiceTranscriptCache(correction_namespace=self._account.id)
+        if self._transcript_index is None:
+            if self._account is None:
+                return None, None
+            self._transcript_index = TranscriptIndex(cache.root, self._account.id)
+        return self._transcript_index, cache
+
+    @staticmethod
+    def _voice_row_key(conversation_id, relative, row):
+        return content_fingerprint(conversation_id, relative,
+            *(row[name] for name in ("create_time", "local_id", "server_id", "local_type", "real_sender_id",
+                                    "message_content", "content_compression", "packed_info_data", "sender_wxid")))
+
+    def _transcript_revision(self):
+        index, cache = self._transcript_store()
+        try:
+            revision = cache.revision() if cache is not None else ""
+            if revision.startswith("writing:"):
+                raise SourceFailure("SEARCH_SOURCE_CHANGED", "转写缓存正在更新，请完成后重新准备。", True)
+            return (self._media_revision, index.revision() if index is not None else "", revision)
+        except (OSError, sqlite3.Error, ValueError):
+            raise SourceFailure("TRANSCRIPT_INDEX_UNAVAILABLE", "已有转写索引无法读取，请检查磁盘和目录权限。", True) from None
+
+    def search_generations(self, include_transcripts=False):
+        if not include_transcripts:
+            return {}
+        return TranscriptGenerations(transcript_revision=self._transcript_revision())
+
+    def _validate_transcript_generations(self, generations):
+        expected = getattr(generations, "transcript_revision", None)
+        if expected is not None and expected != self._transcript_revision():
+            raise SourceFailure("SEARCH_SOURCE_CHANGED", "已有语音转写已变化，请重新搜索或准备 AI 范围。", True)
+
+    def _indexed_transcript(self, conversation_id, relative, row):
+        index, cache = self._transcript_store()
+        if index is None or cache is None:
+            return None
+        try:
+            fingerprint = index.fingerprint(self._voice_row_key(conversation_id, relative, row))
+            return cache.load_fingerprint(fingerprint) if fingerprint is not None else None
+        except (OSError, sqlite3.Error, ValueError):
+            raise SourceFailure("TRANSCRIPT_INDEX_UNAVAILABLE", "已有转写索引无法读取，请检查磁盘和目录权限。", True) from None
 
     @staticmethod
     def _plain_message_json(
@@ -1496,13 +1562,17 @@ class WeChat4Source:
         # No media/cache reads or paths are part of this projection.
         return result
 
-    def _search_document(self, conversation, relative, table, row, own_sender_id):
+    def _search_document(self, conversation, relative, table, row, own_sender_id, *, include_transcripts=False):
         try:
             projected = self._row_to_message(conversation, row, own_sender_id, relative,
                                              enrich_media=False, precise=True)
         except (ValueError, TypeError, OverflowError):
             raise SourceFailure("MESSAGE_DECODE_FAILED", "部分消息字段无法转换，搜索未完成。") from None
         message = self._plain_message_json(projected.message)
+        if include_transcripts and projected.message.type is MessageType.VOICE:
+            transcript = self._indexed_transcript(conversation.id, relative, row)
+            if transcript:
+                message["transcript"] = transcript
         projection_json = (
             app_message_projection_json(projected.projection)
             if projected.projection is not None else None
@@ -1541,7 +1611,7 @@ class WeChat4Source:
         return RowIdentity(conversation.id, _LiveLocator(conversation.id, relative, table, rowid, stamp),
             self._plain_row_fingerprint(row, pure), (stamp, conversation.id, relative, table, rowid))
 
-    def read_preview_identity(self, identity, versions):
+    def read_preview_identity(self, identity, versions, *, enrich_media=True, voice_details=False):
         """Read one issued preview row, preserving its media display and identity."""
         self._require_connected()
         self._validate_cursor_generations(versions)
@@ -1561,13 +1631,29 @@ class WeChat4Source:
             if row is None:
                 raise SourceFailure("CONTEXT_TARGET_CHANGED", "消息已消失，请刷新列表。")
             projected = self._row_to_message(conversation, row, reader.own_sender_id(self._own_wxid),
-                locator.relative_path, precise=True, strict_decode=True)
+                locator.relative_path, precise=True, strict_decode=True, enrich_media=enrich_media)
             actual = self._identity_from_projection(conversation, locator.relative_path, locator.table, row, projected)
             if actual.fingerprint != identity.fingerprint or actual.sort_key != identity.sort_key:
                 raise SourceFailure("CONTEXT_TARGET_CHANGED", "消息身份或内容已变化，请刷新列表。")
             result = self._keyword_message_json(projected.message, projected.projection)
+            if voice_details:
+                if int(row["local_type"] or 0) & 0xFFFF != 34:
+                    raise SourceFailure("VOICE_UNAVAILABLE", "此消息不是可校正或播放的语音。")
+                index, cache = self._transcript_store()
+                fingerprint = index.fingerprint(self._voice_row_key(conversation.id, locator.relative_path, row)) if index else None
+                result = {"message": result, "audio": projected.message.audio_path,
+                          "fingerprint": fingerprint, "cache": cache}
         self._validate_cursor_generations(versions)
         return result
+
+    def workspace_namespace(self):
+        if self._account is not None:
+            return content_fingerprint("wechat4", self._account.id)
+        # Synthetic/offline adapter tests may install an explicit scoped index.
+        index, _ = self._transcript_store()
+        if index is not None:
+            return content_fingerprint("wechat4", str(index.path))
+        raise SourceFailure("SOURCE_UNAVAILABLE", "当前来源没有可验证的账号身份。")
 
     def preview_references(self, locators, versions):
         self._validate_cursor_generations(versions)
@@ -1649,7 +1735,8 @@ class WeChat4Source:
                         schema = self._verified_schema(reader, relative, table, snapshot)
                         self._require_search_schema(schema)
                         for row in reader.iter_rows(table, schema, start, end, precise=True):
-                            yield self._search_document(conversation, relative, table, row, own_sender_id)
+                            yield self._search_document(conversation, relative, table, row, own_sender_id,
+                                include_transcripts=getattr(generations, "transcript_revision", None) is not None)
             # Each shard is a controlled snapshot, not a claim that every shard
             # was copied atomically at the same instant.
             if generations:
@@ -1667,6 +1754,7 @@ class WeChat4Source:
 
     def get_verified_context(self, identity, generations: dict, before: int, after: int) -> dict:
         self.validate_search_generations(generations)
+        include_transcripts = getattr(generations, "transcript_revision", None) is not None
         locator = identity.locator
         if not isinstance(locator, _LiveLocator):
             raise SourceFailure("CONTEXT_TARGET_CHANGED", "搜索定位已失效，请重新搜索。")
@@ -1697,7 +1785,8 @@ class WeChat4Source:
                                                    precise=True, physical_rowid=locator.physical_rowid), None)
                 if row is None:
                     raise SourceFailure("CONTEXT_TARGET_CHANGED", "原消息已消失，请重新搜索。")
-                target = self._search_document(conversation, locator.relative_path, locator.table, row, own_ids[locator.relative_path])
+                target = self._search_document(conversation, locator.relative_path, locator.table, row,
+                    own_ids[locator.relative_path], include_transcripts=include_transcripts)
                 verify_document_identity(identity, target)
                 # Each shard contributes only the nearest requested neighbours
                 # plus one existence probe. The global merge preserves A's raw
@@ -1732,7 +1821,8 @@ class WeChat4Source:
                                                              precise=True, physical_rowid=rowid), None)
                         if raw is None:
                             raise SourceFailure("CONTEXT_TARGET_CHANGED", "上下文消息已变化，请重新搜索。")
-                        messages.append(self._search_document(conversation, relative, table, raw, own_ids[relative]).message)
+                        messages.append(self._search_document(conversation, relative, table, raw, own_ids[relative],
+                            include_transcripts=include_transcripts).message)
                     return messages
                 response = bounded_context(target.conversation, render(earlier), target.message, render(later),
                                            earlier_count > len(earlier), later_count > len(later))
@@ -1853,6 +1943,7 @@ class WeChat4Source:
         cancelled: Callable[[], bool] | None = None,
         model_root: Path,
         profile=None,
+        batch_report=False,
     ) -> list[Message]:
         if not self.voice_available:
             raise SourceFailure("VOICE_UNAVAILABLE", "语音读取未启用。请重新连接并开启语音。")
@@ -1862,11 +1953,12 @@ class WeChat4Source:
             profile=profile,
         )
         try:
-            return transcriber.transcribe_messages(messages, progress=progress, cancelled=cancelled)
+            operation = transcriber.transcribe_batch if batch_report else transcriber.transcribe_messages
+            return operation(messages, progress=progress, cancelled=cancelled)
         except VoiceError as error:
             raise SourceFailure(error.code, error.message, error.retryable) from None
-        except RuntimeError as error:
-            raise SourceFailure("VOICE_COMPONENT_MISSING", str(error)) from None
+        except RuntimeError:
+            raise SourceFailure("VOICE_COMPONENT_MISSING", "语音组件无法完成转写，请检查完整应用组件后重试。") from None
         except OSError:
             raise SourceFailure("VOICE_FAILED", "语音转写失败。请检查磁盘空间后重试。", True) from None
         finally:
@@ -1894,6 +1986,8 @@ class WeChat4Source:
         self._databases = None
         self._voices = None
         self._transcripts = None
+        self._transcript_index = None
+        self._indexed_cache = None
         self._raw_key = None
         self._contacts = {}
         self._locations = {}

@@ -130,6 +130,7 @@
        <TextBox x:Name="GlobalSearchBox" Text="{x:Bind Vm.GlobalSearchQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索所有会话的发送者、正文、类型或已有转写" IsEnabled="{x:Bind Vm.CanEditGlobalFilters, Mode=OneWay}" KeyDown="MessageSearchBox_KeyDown" TextCompositionStarted="SearchBox_CompositionStarted" TextCompositionEnded="SearchBox_CompositionEnded" LostFocus="SearchBox_LostFocus" AutomationProperties.AutomationId="GlobalMessageSearch"/>
        <Button Grid.Column="1" Content="执行" Command="{x:Bind Vm.ApplyFiltersCommand}" IsEnabled="{x:Bind Vm.CanApplyFilters, Mode=OneWay}"/>
       </Grid>
+      <CheckBox Content="包含已有语音转写" IsChecked="{x:Bind Vm.GlobalIncludeTranscripts, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanEditGlobalFilters, Mode=OneWay}" Visibility="{x:Bind Vm.IsWechatMode, Mode=OneWay}" AutomationProperties.AutomationId="GlobalIncludeTranscripts"/>
       <TextBlock Text="{x:Bind Vm.GlobalAppliedFiltersLabel, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextWrapping="Wrap" MaxLines="2" TextTrimming="CharacterEllipsis"/>
       <TextBlock Text="{x:Bind Vm.GlobalSearchStatus, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap"/>
       <TextBlock Text="{x:Bind Vm.GlobalCoverageNotice, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" TextWrapping="Wrap"/>
@@ -167,7 +168,11 @@
           <TextBlock Text="{x:Bind Transcript}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
           <Button Content="转写较长 · 分段阅读完整转写…" Click="ReadMessageBody_Click" Tag="transcript" Visibility="{x:Bind HasTranscriptPreview}" HorizontalAlignment="Left" AutomationProperties.AutomationId="ReadFullTranscriptButton"/>
          </StackPanel>
-         <Button Grid.Row="3" Content="{x:Bind AttachmentLabel}" Click="OpenAttachment_Click" HorizontalAlignment="Left" Padding="8,2" FontSize="12" Visibility="{x:Bind HasAttachment}"/>
+         <StackPanel Grid.Row="3" Orientation="Horizontal" Spacing="8">
+          <Button Content="{x:Bind AttachmentLabel}" Click="OpenAttachment_Click" Padding="8,2" FontSize="12" Visibility="{x:Bind HasAttachment}"/>
+          <Button Content="收藏 / 标签 / 备注…" Click="MessageActions_Click" Padding="8,2" FontSize="12" Visibility="{x:Bind HasWorkspaceReference}" AutomationProperties.AutomationId="MessageActionsButton"/>
+          <Button Content="播放 / 校正…" Click="VoiceActions_Click" Padding="8,2" FontSize="12" Visibility="{x:Bind HasVoiceActions}" AutomationProperties.AutomationId="VoiceActionsButton"/>
+         </StackPanel>
          <local:MessageCardView Grid.Row="4" CardProjection="{x:Bind}"/>
         </Grid>
        </DataTemplate></ListView.ItemTemplate>
@@ -207,7 +212,10 @@
          </StackPanel>
          <TextBlock Grid.Row="1" Text="{x:Bind Content}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
          <TextBlock Grid.Row="2" Text="{x:Bind Transcript}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind HasTranscript}"/>
-         <local:MessageCardView Grid.Row="3" CardProjection="{x:Bind}"/>
+         <StackPanel Grid.Row="3" Spacing="6">
+          <Button Content="收藏 / 标签 / 备注…" Click="MessageActions_Click" HorizontalAlignment="Left" Padding="8,2" FontSize="12" Visibility="{x:Bind HasWorkspaceReference}" AutomationProperties.AutomationId="ContextMessageActionsButton"/>
+          <local:MessageCardView CardProjection="{x:Bind}"/>
+         </StackPanel>
         </Grid>
        </DataTemplate></ListView.ItemTemplate>
       </ListView>
@@ -246,6 +254,9 @@
        <CheckBox Content="尝试恢复图片（需要微信图片密钥）" IsChecked="{x:Bind Vm.EnableImages, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanWork, Mode=OneWay}"/>
        <Button Content="导出 Markdown…" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ExportButton" Tag="markdown" Click="Export_Click" IsEnabled="{x:Bind Vm.CanExport, Mode=OneWay}"/>
        <Button Content="导出 JSON…" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ExportJsonButton" Tag="json" Click="Export_Click" IsEnabled="{x:Bind Vm.CanExport, Mode=OneWay}"/>
+       <Button Content="增量归档 JSON…" HorizontalAlignment="Stretch" Click="ArchiveConversation_Click" IsEnabled="{x:Bind Vm.CanArchive, Mode=OneWay}" AutomationProperties.AutomationId="IncrementalArchiveButton"/>
+       <CheckBox Content="归档包含已有语音转写" IsChecked="{x:Bind Vm.ArchiveIncludeTranscripts, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanWork, Mode=OneWay}" FontSize="12" AutomationProperties.AutomationId="ArchiveIncludeTranscripts"/>
+       <TextBlock Text="增量归档会核对完整筛选范围，合并到同一归档文件；不复制媒体。重跑不会重复加入相同消息。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
        <StackPanel Spacing="6">
         <Button Content="导出 PDF…" HorizontalAlignment="Stretch" AutomationProperties.AutomationId="ExportPdfButton" Tag="pdf" Click="Export_Click" IsEnabled="{x:Bind Vm.CanExport, Mode=OneWay}"/>
         <CheckBox Content="同时保留每一页的 PNG 图片" IsChecked="{x:Bind Vm.IncludePngPages, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" FontSize="12"/>
@@ -413,16 +424,47 @@
      </ScrollViewer>
     </TabViewItem>
 
+    <TabViewItem IsClosable="False" Header="收藏" MinWidth="58" Padding="8,6" FontSize="12" AutomationProperties.AutomationId="LibraryTab">
+     <Grid RowSpacing="8" Padding="2,8,4,4">
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <StackPanel Spacing="6">
+       <TextBox Text="{x:Bind Vm.LibraryQuery, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" PlaceholderText="搜索标签、备注或消息摘要" MaxLength="200" AutomationProperties.AutomationId="LibraryQuery"/>
+       <CheckBox Content="仅显示收藏" IsChecked="{x:Bind Vm.LibraryFavoritesOnly, Mode=TwoWay}"/>
+       <Button Content="刷新 / 搜索资料" Command="{x:Bind Vm.RefreshSavedMessagesCommand}" AutomationProperties.AutomationId="RefreshLibraryButton"/>
+      </StackPanel>
+      <TextBlock Grid.Row="1" Text="{x:Bind Vm.LibrarySummary, Mode=OneWay}" TextWrapping="Wrap" FontSize="11"/>
+      <ListView Grid.Row="2" ItemsSource="{x:Bind Vm.SavedMessages}" SelectionMode="None" HorizontalContentAlignment="Stretch" AutomationProperties.AutomationId="LibraryList">
+       <ListView.ItemTemplate><DataTemplate x:DataType="models:MessageAnnotation">
+        <StackPanel Padding="2,8" Spacing="5">
+         <TextBlock Text="{x:Bind Heading}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+         <TextBlock Text="{x:Bind Preview}" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"/>
+         <TextBlock Text="{x:Bind Details}" TextWrapping="Wrap" IsTextSelectionEnabled="True" FontSize="12"/>
+         <Button Content="验证并打开原消息" Click="OpenSavedMessage_Click" AutomationProperties.AutomationId="OpenSavedMessageButton"/>
+         <Button Content="编辑 / 移除资料…" Click="EditSavedMessage_Click" AutomationProperties.AutomationId="EditSavedMessageButton"/>
+        </StackPanel>
+       </DataTemplate></ListView.ItemTemplate>
+      </ListView>
+      <Button Grid.Row="3" Content="加载更多资料" Command="{x:Bind Vm.LoadMoreSavedMessagesCommand}"/>
+     </Grid>
+    </TabViewItem>
+
     <TabViewItem IsClosable="False" Header="语音" MinWidth="58" Padding="8,6" FontSize="12" AutomationProperties.AutomationId="VoiceTab">
      <ScrollViewer VerticalScrollBarVisibility="Auto">
       <StackPanel Spacing="10" Padding="2,8,4,4">
        <TextBlock Text="{x:Bind Vm.VoiceStatusText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.AutomationId="VoiceStatusText"/>
-       <ToggleSwitch Header="连接时加载语音" IsOn="{x:Bind Vm.EnableVoice, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" OnContent="已启用" OffContent="未启用"/>
+       <ToggleSwitch Header="连接时加载语音" IsOn="{x:Bind Vm.EnableVoice, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" OnContent="已启用" OffContent="未启用" AutomationProperties.AutomationId="EnableVoiceToggle"/>
        <ComboBox Header="转写模型" ItemsSource="{x:Bind Vm.VoiceModels}" SelectedItem="{x:Bind Vm.SelectedVoiceModel, Mode=TwoWay}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" AutomationProperties.AutomationId="VoiceModelPicker"/>
        <TextBlock Text="{x:Bind Vm.VoiceModelDescription, Mode=OneWay}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="VoiceModelDescription"/>
        <Button Content="准备语音模型…" HorizontalAlignment="Stretch" Click="PrepareVoice_Click" IsEnabled="{x:Bind Vm.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="PrepareVoiceButton"/>
        <Button Content="转写当前会话的语音" HorizontalAlignment="Stretch" Command="{x:Bind Vm.TranscribeCommand}" AutomationProperties.AutomationId="TranscribeButton"/>
+       <Button Content="停止转写" HorizontalAlignment="Stretch" Command="{x:Bind Vm.CancelVoiceCommand}" AutomationProperties.AutomationId="CancelVoiceButton"/>
+       <Button Content="重试上一批失败或未完成项" HorizontalAlignment="Stretch" Command="{x:Bind Vm.RetryVoiceCommand}" AutomationProperties.AutomationId="RetryVoiceButton"/>
+       <TextBlock Text="{x:Bind Vm.VoiceBatchSummary, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="VoiceBatchSummary"/>
+       <ScrollViewer MaxHeight="160" VerticalScrollBarVisibility="Auto">
+        <TextBlock Text="{x:Bind Vm.VoiceFailureDetails, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.AutomationId="VoiceFailureDetails"/>
+       </ScrollViewer>
        <TextBlock Text="转写只作用于当前已应用筛选内的语音消息；不会改写微信数据库。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+       <TextBlock Text="停止会等待当前一条处理结束，已保存的转写保留。重试沿用上一批范围和模型，不受当前筛选编辑影响。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
        <Button Content="刷新语音状态" HorizontalAlignment="Left" Command="{x:Bind Vm.RefreshVoiceCommand}"/>
       </StackPanel>
      </ScrollViewer>

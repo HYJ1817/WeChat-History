@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import importlib.util
 import tempfile
-from dataclasses import dataclass, replace
+import wave
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from wechat_context_exporter.voice import VoiceTranscriptCache, decode_silk_to_wav
-from wechat_context_exporter.models import MessageType
+from wechat_context_exporter.models import Message, MessageType
 from . import tinyasr
 from .tinyasr import VoiceError
 
@@ -100,6 +101,38 @@ def _open_engine(profile: VoiceProfile, root: Path):
     return _WhisperEngine(root) if profile.id == "whisper-small" else tinyasr.TinyAsrEngine(root, profile.language)
 
 
+@dataclass(frozen=True)
+class VoiceItemFailure:
+    index: int
+    code: str
+
+
+@dataclass(frozen=True, slots=True)
+class UnreadableVoiceMessage(Message):
+    """Private source marker; preserves the legacy rendered SYSTEM kind."""
+
+
+@dataclass
+class VoiceBatchReport:
+    messages: list
+    voice_total: int = 0
+    cached: int = 0
+    succeeded: int = 0
+    empty: int = 0
+    unavailable: int = 0
+    cancelled: bool = False
+    failures: list[VoiceItemFailure] = field(default_factory=list)
+    unprocessed: list[int] = field(default_factory=list)
+
+    @property
+    def failed(self):
+        return len(self.failures)
+
+    @property
+    def retry_indices(self):
+        return sorted([failure.index for failure in self.failures] + self.unprocessed)
+
+
 class VoiceTranscriber:
     def __init__(self, *, profile=None, cache=None, model_root: Path):
         self.profile = profile or get_profile()
@@ -107,20 +140,47 @@ class VoiceTranscriber:
         self.model_root = model_root
 
     def transcribe_messages(self, messages, progress=None, cancelled=None):
+        return self.transcribe_batch(messages, progress=progress, cancelled=cancelled).messages
+
+    def _save(self, message, text):
+        try:
+            self.cache.save(message.voice_path, text, self.profile.cache_key)
+        except OSError:
+            raise VoiceError("TRANSCRIPT_CACHE_FAILED", "转写文本无法保存，请检查磁盘和目录权限后重试。", True) from None
+
+    def transcribe_batch(self, messages, progress=None, cancelled=None):
         result = list(messages)
+        report = VoiceBatchReport(result)
         pending = []
         for index, message in enumerate(result):
-            if message.type is not MessageType.VOICE or not message.voice_path or not message.voice_path.is_file():
+            if message.type is not MessageType.VOICE and not isinstance(message, UnreadableVoiceMessage):
+                continue
+            report.voice_total += 1
+            if not message.voice_path or not message.voice_path.is_file():
+                report.unavailable += 1
+                continue
+            if cancelled and cancelled():
+                report.cancelled = True
+                pending.append((index, message))
                 continue
             # A rendered message may contain a different model's transcript.
-            cached = self.cache.load(message.voice_path, self.profile.cache_key)
+            try:
+                cached = self.cache.load(message.voice_path, self.profile.cache_key)
+            except OSError:
+                report.failures.append(VoiceItemFailure(index, "AUDIO_UNREADABLE"))
+                continue
             if cached:
-                self.cache.save(message.voice_path, cached, self.profile.cache_key)
+                self._save(message, cached)
+                report.cached += 1
                 result[index] = replace(message, content=cached, transcript=cached)
             else:
                 pending.append((index, message))
-        if not pending or (cancelled and cancelled()):
-            return result
+        if not pending:
+            return report
+        if report.cancelled or (cancelled and cancelled()):
+            report.cancelled = True
+            report.unprocessed = [index for index, _ in pending]
+            return report
         if progress:
             progress(0, len(pending), "正在加载所选本地语音模型")
         engine = _open_engine(self.profile, self.model_root)
@@ -128,15 +188,34 @@ class VoiceTranscriber:
             with tempfile.TemporaryDirectory(prefix="wechat-memory-voice-") as folder:
                 for current, (index, message) in enumerate(pending, 1):
                     if cancelled and cancelled():
+                        report.cancelled = True
+                        report.unprocessed = [i for i, _ in pending[current - 1:]]
                         break
                     path = Path(folder) / f"{current:05d}.wav"
-                    decode_silk_to_wav(message.voice_path, path, sample_rate=self.profile.sample_rate)
-                    text = engine.transcribe_wav(path).strip()
-                    if text:
-                        self.cache.save(message.voice_path, text, self.profile.cache_key)
-                    result[index] = replace(message, content=text or "[语音内容未识别]", transcript=text or None)
+                    try:
+                        decode_silk_to_wav(message.voice_path, path, sample_rate=self.profile.sample_rate)
+                    except (OSError, ValueError, RuntimeError, EOFError, wave.Error) as error:
+                        if isinstance(error.__cause__, ImportError):
+                            raise VoiceError("CAPABILITY_UNAVAILABLE", "当前软件包缺少微信语音解码组件。") from None
+                        report.failures.append(VoiceItemFailure(index, "AUDIO_DECODE_FAILED"))
+                        result[index] = replace(message, content="[语音解码失败]", transcript=None)
+                    else:
+                        try:
+                            text = engine.transcribe_wav(path).strip()
+                        except VoiceError as error:
+                            if error.code != "TRANSCRIBE_FAILED":
+                                raise
+                            report.failures.append(VoiceItemFailure(index, "TRANSCRIBE_FAILED"))
+                            result[index] = replace(message, content="[语音转写失败]", transcript=None)
+                        else:
+                            if text:
+                                self._save(message, text)
+                                report.succeeded += 1
+                            else:
+                                report.empty += 1
+                            result[index] = replace(message, content=text or "[语音内容未识别]", transcript=text or None)
                     if progress:
-                        progress(current, len(pending), "正在本地转写语音")
+                        progress(current, len(pending), f"正在本地转写语音 · 成功 {report.succeeded}，失败 {report.failed}")
         finally:
             engine.close()
-        return result
+        return report

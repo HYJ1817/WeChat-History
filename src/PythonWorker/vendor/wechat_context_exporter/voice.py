@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
+import secrets
 import tempfile
 import wave
 from dataclasses import replace
@@ -40,15 +42,47 @@ def audio_fingerprint(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _lock_cache(handle) -> None:
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+
+def _unlock_cache(handle) -> None:
+    if os.name == "nt":
+        import msvcrt
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
 class VoiceTranscriptCache:
-    def __init__(self, root: Path | None = None) -> None:
+    def __init__(self, root: Path | None = None, *, correction_namespace: str | None = None) -> None:
         self.root = root or app_data_dir() / "voice-transcripts"
+        self.correction_namespace = correction_namespace
+
+    def _correction_path(self, fingerprint: str) -> Path:
+        if self.correction_namespace is None:
+            return self.root / f"{fingerprint}.correction.json"
+        namespace = hashlib.sha256(self.correction_namespace.encode("utf-8")).hexdigest()
+        return self.root / "corrections" / namespace / f"{fingerprint}.json"
 
     def load(self, audio_path: Path, model: str | None = None) -> str | None:
         fingerprint = audio_fingerprint(audio_path)
+        return self.load_fingerprint(fingerprint, model)
+
+    def load_fingerprint(self, fingerprint: str, model: str | None = None, *, include_correction: bool = True) -> str | None:
+        if not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None:
+            raise ValueError("invalid audio fingerprint")
         # Per-model records coexist; the legacy file also represents the latest
         # displayed transcript and keeps old small-model caches readable.
-        paths = [self._model_path(fingerprint, model)] if model else []
+        paths = [self._model_path(fingerprint, model)] if model else [self._correction_path(fingerprint)] if include_correction else []
         paths.append(self.root / f"{fingerprint}.json")
         for path in paths:
             try:
@@ -62,14 +96,86 @@ class VoiceTranscriptCache:
                 return transcript.strip()
         return None
 
+    def set_correction(self, fingerprint: str, text: str | None, *, expected_revision=...) -> None:
+        if (not isinstance(fingerprint, str) or re.fullmatch(r"[0-9a-f]{64}", fingerprint) is None
+                or text is not None and (not isinstance(text, str) or not text.strip()
+                                          or len(text) > 16000 or "\0" in text)):
+            raise ValueError("invalid correction")
+        if text is not None:
+            text.encode("utf-8")
+        self.root.mkdir(parents=True, exist_ok=True)
+        revision = secrets.token_hex(16)
+        with (self.root / ".write-lock").open("a+b") as lease:
+            _lock_cache(lease)
+            try:
+                actual = self._revision_text()
+                actual = "interrupted:" + actual[8:] if actual.startswith("writing:") else actual
+                if expected_revision is not ... and expected_revision != actual:
+                    raise ValueError("correction revision changed")
+                self._write_revision("writing:" + revision)
+                target = self._correction_path(fingerprint)
+                if text is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    self._atomic_text(target, json.dumps({"transcript": text.strip(), "manual": True}, ensure_ascii=False))
+                self._write_revision(revision)
+            finally:
+                _unlock_cache(lease)
+
     def save(self, audio_path: Path, transcript: str, model: str) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
         fingerprint = audio_fingerprint(audio_path)
         payload = json.dumps({"transcript": transcript, "model": model}, ensure_ascii=False, indent=2)
-        for target in (self._model_path(fingerprint, model), self.root / f"{fingerprint}.json"):
-            temporary = target.with_suffix(".tmp")
-            temporary.write_text(payload, encoding="utf-8")
+        revision = secrets.token_hex(16)
+        with (self.root / ".write-lock").open("a+b") as lease:
+            _lock_cache(lease)
+            try:
+                self._write_revision("writing:" + revision)
+                for target in (self._model_path(fingerprint, model), self.root / f"{fingerprint}.json"):
+                    self._atomic_text(target, payload)
+                self._write_revision(revision)
+            finally:
+                _unlock_cache(lease)
+
+    def revision(self) -> str:
+        try:
+            lease = (self.root / ".write-lock").open("r+b")
+        except FileNotFoundError:
+            return self._revision_text()
+        with lease:
+            try:
+                _lock_cache(lease)
+            except OSError:
+                return "writing:locked"
+            try:
+                value = self._revision_text()
+                # A dead writer releases its OS lease. Each text record is
+                # atomic, so the last published display text remains readable.
+                return "interrupted:" + value[8:] if value.startswith("writing:") else value
+            finally:
+                _unlock_cache(lease)
+
+    def _revision_text(self) -> str:
+        try:
+            return (self.root / ".revision").read_text(encoding="ascii")
+        except FileNotFoundError:
+            return ""
+
+    def _write_revision(self, value: str) -> None:
+        self._atomic_text(self.root / ".revision", value)
+
+    @staticmethod
+    def _atomic_text(target: Path, value: str) -> None:
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=target.parent, suffix=".tmp", mode="w", encoding="utf-8", delete=False) as stream:
+                temporary = Path(stream.name)
+                stream.write(value)
             temporary.replace(target)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def _model_path(self, fingerprint: str, model: str) -> Path:
         model_hash = hashlib.sha256(model.encode("utf-8")).hexdigest()[:32]

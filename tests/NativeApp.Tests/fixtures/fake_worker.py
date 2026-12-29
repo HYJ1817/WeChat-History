@@ -1,5 +1,6 @@
 """Test-only pipe peer. Never shipped with the application."""
 import json
+import hashlib
 import os
 import subprocess
 import sys
@@ -55,6 +56,16 @@ for line in sys.stdin:
         print(json.dumps(envelope, ensure_ascii=False), flush=True)
         if req['command'] == 'shutdown':
             break
+        continue
+    if mode == 'voice-cancel' and req['command'] == 'transcribe_messages':
+        marker = Path(os.environ['WECHAT_MEMORY_TEMP_ROOT']) / 'voice-cancel' / hashlib.sha256(req['requestId'].encode()).hexdigest()
+        print(json.dumps({'protocolVersion': 1, 'requestId': req['requestId'], 'type': 'progress',
+                          'current': 1, 'total': 3, 'label': '正在处理合成语音'}), flush=True)
+        deadline = time.monotonic() + 5
+        while not marker.is_file() and time.monotonic() < deadline:
+            time.sleep(0.005)
+        print(json.dumps({'protocolVersion': 1, 'requestId': req['requestId'], 'type': 'response', 'ok': True,
+                          'result': {'cancelled': marker.is_file()}}), flush=True)
         continue
     if mode == 'exit':
         sys.exit(17)
