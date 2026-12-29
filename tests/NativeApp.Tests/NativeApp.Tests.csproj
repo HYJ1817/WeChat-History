@@ -37,6 +37,8 @@
   <Compile Include="../../src/NativeApp/Services/PickerPathPolicy.cs" Link="Services/PickerPathPolicy.cs" />
   <Compile Include="../../src/NativeApp/Services/AppLog.cs" Link="Services/AppLog.cs" />
   <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.cs" Link="ViewModels/MainViewModel.cs" />
+  <Compile Include="../../src/NativeApp/ViewModels/MainViewModel.Voice.cs" Link="ViewModels/MainViewModel.Voice.cs" />
+  <None Include="fixtures/voice_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/fake_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/global_search_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />
   <None Include="fixtures/message_paging_vm_worker.py" CopyToOutputDirectory="PreserveNewest" />

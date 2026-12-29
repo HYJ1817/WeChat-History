@@ -1366,53 +1366,6 @@ public partial class MainViewModel : ObservableObject, IAsyncDisposable
     // Voice
     // ------------------------------------------------------------------ //
 
-    private Task RefreshVoiceStatusAsync() => RunAsync(async () =>
-    {
-        await RefreshVoiceStatusCoreAsync(_worker);
-        Status = "已刷新语音状态。";
-    }, "正在检查语音组件…");
-
-    private async Task RefreshVoiceStatusCoreAsync(WorkerClient? worker)
-    {
-        if (worker?.IsAvailable != true) return;
-        try
-        {
-            var status = (await worker.RequestAsync("voice_status", new { }, TimeSpan.FromSeconds(60)))
-                .Deserialize<VoiceStatus>(Protocol.Json);
-            if (status is not null) VoiceStatusText = status.Summary;
-        }
-        catch (WorkerException e) when (e.Code is "CAPABILITY_UNAVAILABLE") { VoiceStatusText = "语音组件不可用"; }
-        catch (WorkerException) { VoiceStatusText = "语音状态不可用"; }
-    }
-
-    public async Task PrepareVoiceModelAsync()
-    {
-        if (_worker?.IsAvailable != true) { Error = "工作进程未连接。"; return; }
-        await RunAsync(async () =>
-        {
-            await _worker.RequestAsync("prepare_voice_model", new { consent = true }, TimeSpan.FromMinutes(30));
-            await RefreshVoiceStatusCoreAsync(_worker);
-            Status = "语音模型已准备好，可以转写当前会话的语音。";
-            Log("voice_model_ready");
-        }, "正在下载或加载语音模型（首次可能需要较长时间）…");
-    }
-
-    private Task TranscribeAsync() => RunAsync(async () =>
-    {
-        if (IsGlobalSearchMode || IsContextMode)
-            throw new WorkerException("INVALID_ARGUMENT", "全局搜索和上下文模式不能执行单会话语音转写。");
-        if (SelectedConversation is null) throw new WorkerException("INVALID_ARGUMENT", "请先选择会话。");
-        var query = string.IsNullOrWhiteSpace(SearchQuery) ? null : SearchQuery.Trim();
-        var result = (await _worker!.RequestAsync("transcribe_messages", new
-        {
-            source = CurrentSource, conversationId = SelectedConversation.Id,
-            startDate = _applied.StartDate, endDate = _applied.EndDate, query,
-        }, TimeSpan.FromMinutes(30))).Deserialize<TranscribeResult>(Protocol.Json);
-        await FetchAsync(false);
-        Status = result is null ? "语音转写完成。" : $"语音转写完成：{result.Transcribed} / {result.Total} 条消息有转写。";
-        Log("voice_transcribed");
-    }, "正在本地转写语音…");
-
     // ------------------------------------------------------------------ //
     // Error / lifecycle
     // ------------------------------------------------------------------ //

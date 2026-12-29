@@ -52,9 +52,9 @@ from wechat_context_exporter.sources.wechat4_media import DecryptedImageCache
 from wechat_context_exporter.sources.wechat4_voice import WeChatVoiceCache
 from wechat_context_exporter.voice import (
     VoiceTranscriptCache,
-    VoiceTranscriber,
     voice_placeholder,
 )
+from .voice_backend import VoiceTranscriber, VoiceError
 
 from .appmsg_parser import (
     MAX_FORWARD_ENTRIES,
@@ -1287,7 +1287,7 @@ class WeChat4Source:
                 audio_path = self._voices.resolve(source_database, conversation.id, local_id, server_id)
             if audio_path is not None:
                 model_type = MessageType.VOICE
-                transcript = self._transcripts.load(audio_path, "small") if self._transcripts else None
+                transcript = self._transcripts.load(audio_path) if self._transcripts else None
                 rendered = transcript or voice_placeholder(duration_ms, True)
             else:
                 model_type = MessageType.SYSTEM if enrich_media else MessageType.VOICE
@@ -1852,15 +1852,19 @@ class WeChat4Source:
         progress: Callable[[int, int, str], None] | None = None,
         cancelled: Callable[[], bool] | None = None,
         model_root: Path,
+        profile=None,
     ) -> list[Message]:
         if not self.voice_available:
             raise SourceFailure("VOICE_UNAVAILABLE", "语音读取未启用。请重新连接并开启语音。")
         transcriber = VoiceTranscriber(
             cache=self._transcripts,
             model_root=model_root,
+            profile=profile,
         )
         try:
             return transcriber.transcribe_messages(messages, progress=progress, cancelled=cancelled)
+        except VoiceError as error:
+            raise SourceFailure(error.code, error.message, error.retryable) from None
         except RuntimeError as error:
             raise SourceFailure("VOICE_COMPONENT_MISSING", str(error)) from None
         except OSError:

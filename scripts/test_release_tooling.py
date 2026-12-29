@@ -134,6 +134,18 @@ class NegativeReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(TOOL.ReleaseError, "candidate-only"):
             TOOL.validate_app(app, "0.4.0")
 
+    def test_tinyasr_evaluation_cannot_be_packaged_even_with_dirty_optin(self):
+        from types import SimpleNamespace
+        app = self.root / "app"
+        app.mkdir()
+        (app / "TINYASR-EVALUATION.json").write_text("{}", encoding="utf-8")
+        args = SimpleNamespace(accepted_app_directory=app, output_root=self.root / "out",
+                               project_root=self.root, version="0.4.1", allow_dirty_candidate=True)
+        with mock.patch.object(TOOL, "validate_app", side_effect=AssertionError("before release checks")):
+            with self.assertRaisesRegex(TOOL.ReleaseError, "TinyASR.*local evaluation"):
+                TOOL.package(args)
+        self.assertFalse((self.root / "out").exists())
+
     def test_manifest_hash_tampering_refused(self):
         app = self.simple_info(sourceManifest={"path": "BUILD-SOURCE-MANIFEST.json", "bytes": 2, "sha256": "0" * 64})
         with self.assertRaisesRegex(TOOL.ReleaseError, "no longer matches"):

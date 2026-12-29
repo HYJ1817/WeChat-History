@@ -416,9 +416,10 @@
     <TabViewItem IsClosable="False" Header="语音" MinWidth="58" Padding="8,6" FontSize="12" AutomationProperties.AutomationId="VoiceTab">
      <ScrollViewer VerticalScrollBarVisibility="Auto">
       <StackPanel Spacing="10" Padding="2,8,4,4">
-       <TextBlock Text="{x:Bind Vm.VoiceStatusText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+       <TextBlock Text="{x:Bind Vm.VoiceStatusText, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.AutomationId="VoiceStatusText"/>
        <ToggleSwitch Header="连接时加载语音" IsOn="{x:Bind Vm.EnableVoice, Mode=TwoWay}" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" OnContent="已启用" OffContent="未启用"/>
-       <TextBlock Text="语音转写在本机用 faster-whisper 完成，不上传音频。首次准备模型会下载约 460 MB 到本机应用数据目录。" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+       <ComboBox Header="转写模型" ItemsSource="{x:Bind Vm.VoiceModels}" SelectedItem="{x:Bind Vm.SelectedVoiceModel, Mode=TwoWay}" DisplayMemberPath="Name" HorizontalAlignment="Stretch" IsEnabled="{x:Bind Vm.CanStartOperation, Mode=OneWay}" AutomationProperties.AutomationId="VoiceModelPicker"/>
+       <TextBlock Text="{x:Bind Vm.VoiceModelDescription, Mode=OneWay}" TextWrapping="Wrap" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" AutomationProperties.AutomationId="VoiceModelDescription"/>
        <Button Content="准备语音模型…" HorizontalAlignment="Stretch" Click="PrepareVoice_Click" IsEnabled="{x:Bind Vm.CanWork, Mode=OneWay}" AutomationProperties.AutomationId="PrepareVoiceButton"/>
        <Button Content="转写当前会话的语音" HorizontalAlignment="Stretch" Command="{x:Bind Vm.TranscribeCommand}" AutomationProperties.AutomationId="TranscribeButton"/>
        <TextBlock Text="转写只作用于当前已应用筛选内的语音消息；不会改写微信数据库。" TextWrapping="Wrap" FontSize="11" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

@@ -175,13 +175,17 @@ v0.4.0 之后的工程分支另增加 `message_body_chunks` 能力；命令 `get
 
 | command | payload | result |
 |---|---|---|
-| `voice_status` | `{}` | `model`, `installed`, `componentAvailable`, `requiresDownload`, `connectedVoice` |
-| `prepare_voice_model` | `{consent:true}` | `{ready:true,model:"small"}`；没有 `consent:true` 返回 `CONSENT_REQUIRED` |
-| `transcribe_messages` | `{source,conversationId,startDate?,endDate?,query?}` | `{total,transcribed}` |
+| `voice_status` | `{model?}` | `model`, `modelId`, `installed`, `componentAvailable`, `requiresDownload`, `connectedVoice`；只查本地文件，不下载 |
+| `prepare_voice_model` | `{consent:true,model?}` | `{ready:true,model,modelId}`；没有 `consent:true` 返回 `CONSENT_REQUIRED` |
+| `transcribe_messages` | `{source,conversationId,startDate?,endDate?,query?,model?}` | `{total,transcribed}` |
 
-- 模型下载到 `%LOCALAPPDATA%\WechatMemoryNative\models`，默认 `small`；下载需要联网，转写在本机进行。
+- `hello.capabilities` 的 `voice_model_selection` 表示支持显式选择模型。`model` 为 `whisper-small`（缺省）、`tinyasr-zh`、`tinyasr-yue`，未知值返回 `INVALID_ARGUMENT`。默认 Whisper 的旧 `model:"small"` 结果字段保持兼容；`modelId` 返回完整选项 ID。
+- 模型下载到 `%LOCALAPPDATA%\WechatMemoryNative\models`；TinyASR 按固定模型 revision 放在 `tinyasr/<revision>/`。状态命令不联网，转写只加载已准备好的本地文件；缺模型返回 `MODEL_NOT_READY`，不隐式下载。`prepare_voice_model` 是唯一联网准备入口，要求 `consent:true`。
+- TinyASR 普通话输入语言固定 `zh-Hans`，粤语固定 `yue`；不是自动多语言混说识别。SILK 解码为 16 kHz PCM 后在 worker 本地识别，原生库/模型有独立版本和校验。
 - 转写结果写入本进程的转写缓存，不修改微信数据库；后续 `get_messages` 的语音消息可带 `transcript`。
+- 不同模型/版本的缓存独立保留，普通浏览展示最近成功转写；切换 A→B→A 可复用 A 的结果。旧 small 缓存可读，空识别不缓存为成功。进程关闭后的缓存生命周期不变。
 - 未启用语音、缺少组件或模型时会返回固定错误码，不会静默伪造转写。
+- TinyASR 组件是显式的本地评估选项；默认发布不附带 GPL 库或权重。构建和分发边界见 [TinyASR 接入核查](research/tinyasr-integration.md)。
 
 <a id="message-query-roadmap"></a>
 

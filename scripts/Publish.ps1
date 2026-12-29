@@ -5,7 +5,9 @@
     # Explicit accepted external input; no prebuilt FFmpeg is stored in Git.
     [string]$FfmpegPath,
     # Dirty worktrees are candidate-only and require an explicit opt-in.
-    [switch]$AllowDirtySource
+    [switch]$AllowDirtySource,
+    # Optional, explicitly local evaluation; never inferred from the dev tools.
+    [string]$TinyAsrEvaluationDirectory
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Common.ps1"
@@ -36,6 +38,14 @@ try {
     # Validate the external input BEFORE output cleanup, directory creation, pip
     # or dotnet/PyInstaller. This check never executes FFmpeg.
     Invoke-Checked $python @('-I', '-B', '-X', 'utf8', $provenanceTool, 'check-ffmpeg', '--ffmpeg-path', $ffmpegInput)
+
+    $tinyAsrComponent = $null
+    if (-not [string]::IsNullOrWhiteSpace($TinyAsrEvaluationDirectory)) {
+        if (-not $isolatedOutput) { throw 'TinyASR evaluation requires a fresh explicit OutputRoot.' }
+        $tinyAsrComponent = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($TinyAsrEvaluationDirectory)
+        Invoke-Checked $python @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'tinyasr/component.py'),
+            'validate', '--directory', $tinyAsrComponent)
+    }
 
     $sourceArguments = @('-I', '-B', '-X', 'utf8', $provenanceTool, 'begin',
         '--project-root', $ProjectRoot, '--state-file', $sourceState)
@@ -307,6 +317,18 @@ try {
     $docsSource = Join-Path $ProjectRoot 'docs'
     if (Test-Path -LiteralPath $docsSource) {
         Copy-Item -LiteralPath $docsSource -Destination $publishDir -Recurse -Force
+    }
+
+    if ($null -ne $tinyAsrComponent) {
+        $componentTarget = Join-Path $workerTarget 'tinyasr'
+        New-Item -ItemType Directory -Path $componentTarget | Out-Null
+        foreach ($name in @('tinyasr.dll', 'runtime.json', 'tinyasr-source.tar.gz', 'LICENSE', 'LICENSE-EXCEPTION.md', 'BUILD.md')) {
+            Copy-Item -LiteralPath (Join-Path $tinyAsrComponent $name) -Destination (Join-Path $componentTarget $name)
+        }
+        Invoke-Checked $python @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'tinyasr/component.py'),
+            'validate', '--directory', $componentTarget)
+        Invoke-Checked $python @('-I', '-B', '-X', 'utf8', (Join-Path $PSScriptRoot 'tinyasr/component.py'),
+            'evaluation-source', '--directory', $publishDir, '--source-state', $sourceState)
     }
 
     if (-not $SkipSmokeTest) {
