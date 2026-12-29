@@ -83,7 +83,8 @@ class OfflineImportTests(unittest.TestCase):
             self.assertEqual(restored.content, message.content)
 
     def test_legacy_demo_shape_with_naive_timestamp_is_explicitly_adapted(self) -> None:
-        source = ROOT / "reference" / "wechat-ai-memory" / "examples" / "demo_chat.json"
+        # MIT upstream example, final blank line normalized; clean checkouts do not have reference/.
+        source = Path(__file__).parent / "fixtures" / "legacy-demo-chat.json"
 
         imported = load_json_file(source)
 

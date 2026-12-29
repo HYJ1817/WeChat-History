@@ -1564,7 +1564,9 @@ class PowerShellPickerReadinessTests(unittest.TestCase):
             path.write_text(script, encoding="utf-8-sig")
             command = [str(Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"),
                        "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(path), "-Scripts", str(ROOT), "-Scratch", str(Path(directory) / "scratch")]
-            completed = subprocess.run(command, capture_output=True, timeout=90)
+            # Exercise a child without the parent shell's module discovery paths.
+            completed = subprocess.run(command, capture_output=True, timeout=90,
+                                       env={**os.environ, "PSModulePath": ""})
             if EVIDENCE is not None:
                 (EVIDENCE / "picker-readiness-ast.stdout.json").write_bytes(completed.stdout)
                 (EVIDENCE / "picker-readiness-ast.stderr.log").write_bytes(completed.stderr)
