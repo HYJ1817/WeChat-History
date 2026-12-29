@@ -45,25 +45,35 @@ class VoiceTranscriptCache:
         self.root = root or app_data_dir() / "voice-transcripts"
 
     def load(self, audio_path: Path, model: str | None = None) -> str | None:
-        path = self._path(audio_path)
-        try:
-            payload = json.loads(path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, OSError, json.JSONDecodeError):
-            return None
-        if not isinstance(payload, dict) or (model and payload.get("model") != model):
-            return None
-        transcript = payload.get("transcript")
-        return transcript.strip() if isinstance(transcript, str) and transcript.strip() else None
+        fingerprint = audio_fingerprint(audio_path)
+        # Per-model records coexist; the legacy file also represents the latest
+        # displayed transcript and keeps old small-model caches readable.
+        paths = [self._model_path(fingerprint, model)] if model else []
+        paths.append(self.root / f"{fingerprint}.json")
+        for path in paths:
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(payload, dict) or (model and payload.get("model") != model):
+                continue
+            transcript = payload.get("transcript")
+            if isinstance(transcript, str) and transcript.strip():
+                return transcript.strip()
+        return None
 
     def save(self, audio_path: Path, transcript: str, model: str) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        target = self._path(audio_path)
-        temporary = target.with_suffix(".tmp")
-        temporary.write_text(
-            json.dumps({"transcript": transcript, "model": model}, ensure_ascii=False, indent=2),
-            encoding="utf-8",
-        )
-        temporary.replace(target)
+        fingerprint = audio_fingerprint(audio_path)
+        payload = json.dumps({"transcript": transcript, "model": model}, ensure_ascii=False, indent=2)
+        for target in (self._model_path(fingerprint, model), self.root / f"{fingerprint}.json"):
+            temporary = target.with_suffix(".tmp")
+            temporary.write_text(payload, encoding="utf-8")
+            temporary.replace(target)
+
+    def _model_path(self, fingerprint: str, model: str) -> Path:
+        model_hash = hashlib.sha256(model.encode("utf-8")).hexdigest()[:32]
+        return self.root / f"{fingerprint}.{model_hash}.json"
 
     def _path(self, audio_path: Path) -> Path:
         return self.root / f"{audio_fingerprint(audio_path)}.json"

@@ -606,7 +606,7 @@ public sealed partial class MainWindow : Window
         {
             XamlRoot = Root.XamlRoot,
             Title = "下载语音模型？",
-            Content = "将在本机下载 faster-whisper 语音识别模型（约 460 MB），保存在当前用户的应用数据目录。转写完全在本机进行，不上传音频或聊天内容。下载和使用受模型许可证约束。",
+            Content = Vm.VoiceDownloadConsentText,
             PrimaryButtonText = "下载并准备",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,

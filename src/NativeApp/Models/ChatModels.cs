@@ -439,6 +439,22 @@ public sealed record PruneResult(
 }
 
 public sealed record ArtifactPath(string Path);
+public sealed record VoiceModelOption(string Id, string Name, string Description, string DownloadConsent)
+{
+    public static IReadOnlyList<VoiceModelOption> All { get; } = Array.AsReadOnly(new[]
+    {
+        new VoiceModelOption("whisper-small", "Whisper small（默认）",
+            "使用 faster-whisper 在本机转写普通话，不上传音频。首次准备模型约下载 460 MB。",
+            "将在本机下载 faster-whisper small 模型（约 460 MB），保存到当前用户的应用数据目录。转写在本机完成，不上传音频或聊天内容。下载和使用受模型许可证约束。"),
+        new VoiceModelOption("tinyasr-zh", "TinyASR 普通话（简体）",
+            "在本机转写普通话并输出简体中文，不上传音频。首次准备约下载 39 MB（含语音检测模型）。",
+            "将从 Hugging Face 下载 TinyASR 普通话及语音检测模型（约 39 MB），保存到当前用户的应用数据目录。转写在本机完成，不上传音频或聊天内容。TinyASR 代码和权重采用 GPL-3.0-or-later，附应用商店例外；语音检测模型采用 MIT 许可。"),
+        new VoiceModelOption("tinyasr-yue", "TinyASR 粤语",
+            "在本机转写粤语，不上传音频。首次准备约下载 42 MB（含语音检测模型）。一次识别指定一种语言，不自动切换语言。",
+            "将从 Hugging Face 下载 TinyASR 粤语及语音检测模型（约 42 MB），保存到当前用户的应用数据目录；语音检测模型可与普通话共用。转写在本机完成，不上传音频或聊天内容。TinyASR 代码和权重采用 GPL-3.0-or-later，附应用商店例外；语音检测模型采用 MIT 许可。"),
+    });
+}
+
 public sealed record VoiceStatus(string Model, bool Installed, bool ComponentAvailable, bool RequiresDownload, bool ConnectedVoice)
 {
     public string Summary => !ComponentAvailable ? "缺少语音组件" :

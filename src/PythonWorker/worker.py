@@ -75,6 +75,7 @@ from wechat_memory.offline_import import (  # noqa: E402
     OfflineJsonPageProvider,
     load_json_file,
 )
+from wechat_memory import voice_backend  # noqa: E402
 
 
 class WorkerError(Exception):
@@ -559,7 +560,7 @@ def handle_hello(payload: dict[str, Any], context: Context) -> dict[str, Any]:
     capabilities = [
         "demo", "wechat4", "offline_json", "accounts", "message_search", "message_pagination",
         "markdown_export", "json_export", "pdf_export", "png_pages",
-        "image_recovery", "voice_transcribe", "tasks", "scenes", "delivery",
+        "image_recovery", "voice_transcribe", "voice_model_selection", "tasks", "scenes", "delivery",
         "progress_events", "global_message_search", "message_context", "message_body_chunks",
     ]
     for capability in ("message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"):
@@ -2229,45 +2230,32 @@ def _model_root(context: Context) -> Path:
 
 
 def handle_voice_status(payload: dict[str, Any], context: Context) -> dict[str, Any]:
-    root = _model_root(context)
-    installed = False
+    profile = _voice_profile(payload)
+    result = voice_backend.voice_status(profile, _model_root(context))
+    result["connectedVoice"] = bool(context.wechat is not None and context.wechat.voice_available)
+    return result
+
+
+def _voice_profile(payload: dict[str, Any]):
     try:
-        installed = root.is_dir() and any(root.iterdir())
-    except OSError:
-        installed = False
-    component = True
-    try:
-        import faster_whisper  # noqa: F401
-    except ImportError:
-        component = False
-    return {
-        "model": "small",
-        "installed": installed,
-        "componentAvailable": component,
-        "requiresDownload": not installed,
-        "connectedVoice": bool(context.wechat is not None and context.wechat.voice_available),
-    }
+        return voice_backend.get_profile(payload.get("model"))
+    except voice_backend.VoiceError as error:
+        raise WorkerError(error.code, error.message, error.retryable) from None
 
 
 def handle_prepare_voice_model(payload: dict[str, Any], context: Context) -> dict[str, Any]:
+    profile = _voice_profile(payload)
     if not _bool_arg(payload, "consent", False):
         raise WorkerError("CONSENT_REQUIRED", "下载语音模型需要明确同意。")
     try:
-        from faster_whisper import WhisperModel
-    except ImportError:
-        raise WorkerError("CAPABILITY_UNAVAILABLE", "当前软件包缺少本地语音转写组件。") from None
-    root = _model_root(context)
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-        context.emit_progress(0, 1, "正在准备本地语音模型")
-        WhisperModel("small", device="cpu", compute_type="int8", download_root=str(root))
-        context.emit_progress(1, 1, "语音模型已就绪")
-    except Exception:
-        raise WorkerError("MODEL_DOWNLOAD_FAILED", "语音模型下载或加载失败。请检查网络和磁盘空间后重试。", True) from None
-    return {"ready": True, "model": "small"}
+        voice_backend.prepare_model(profile, _model_root(context), consent=True, progress=context.emit_progress)
+    except voice_backend.VoiceError as error:
+        raise WorkerError(error.code, error.message, error.retryable) from None
+    return {"ready": True, "model": "small" if profile.id == "whisper-small" else profile.id, "modelId": profile.id}
 
 
 def handle_transcribe_messages(payload: dict[str, Any], context: Context) -> dict[str, Any]:
+    profile = _voice_profile(payload)
     conversation, messages = _real_export_models(context, payload)
     source = _require_wechat(context)
     if not source.voice_available:
@@ -2276,6 +2264,7 @@ def handle_transcribe_messages(payload: dict[str, Any], context: Context) -> dic
         result = source.transcribe(
             messages, progress=context.emit_progress,
             cancelled=lambda: False, model_root=_model_root(context),
+            profile=profile,
         )
     except Exception as error:
         raise WorkerError(
