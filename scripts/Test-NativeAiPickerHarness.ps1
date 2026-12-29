@@ -1,6 +1,9 @@
 ﻿param([Parameter(Mandatory=$true)][string]$Scripts,[Parameter(Mandatory=$true)][string]$Scratch)
 $Mode='Logic';$RunTag='maintained';[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
 $ErrorActionPreference='Stop'
+# A Windows PowerShell child can inherit only PowerShell 7 module paths on CI.
+# Import its own built-in utility module rather than depending on ambient paths.
+Import-Module (Join-Path $PSHOME 'Modules/Microsoft.PowerShell.Utility/Microsoft.PowerShell.Utility.psd1') -ErrorAction Stop
 $repo=Split-Path -Parent $Scripts;$evidence=$Scratch
 if(Test-Path -LiteralPath $Scratch){throw 'Readiness scratch must be new'};[void][IO.Directory]::CreateDirectory($Scratch)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes

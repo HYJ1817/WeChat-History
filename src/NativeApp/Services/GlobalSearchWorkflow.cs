@@ -31,12 +31,14 @@ public sealed class GlobalSearchWorkflow
         ValidateSource(source, sourceSessionId);
         ValidateCriteria(criteria);
         ValidateLimit(limit);
-        var response = await worker.RequestAsync("search_messages", new
+        var payload = new Dictionary<string, object?>
         {
-            source, sourceSessionId, query = criteria.Query,
-            startDate = criteria.StartDate, endDate = criteria.EndDate,
-            order = criteria.Order, offset = 0, limit,
-        }, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
+            ["source"] = source, ["sourceSessionId"] = sourceSessionId, ["query"] = criteria.Query,
+            ["startDate"] = criteria.StartDate, ["endDate"] = criteria.EndDate,
+            ["order"] = criteria.Order, ["offset"] = 0, ["limit"] = limit,
+        };
+        if (criteria.IncludeTranscripts) payload["includeTranscripts"] = true;
+        var response = await worker.RequestAsync("search_messages", payload, TimeSpan.FromSeconds(60)).ConfigureAwait(false);
         return ParsePage(response, sourceSessionId, null, 0, limit, null);
     }
 

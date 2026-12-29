@@ -400,7 +400,7 @@ class KeywordPagingIntegrationTests(unittest.TestCase):
             page = self.first()
             with patch.object(worker, "_model_root", return_value=self.root), \
                     patch.object(source, "transcribe", side_effect=live.SourceFailure("VOICE_FAILED", "synthetic")
-                                 if failure else None, return_value=[]):
+                                 if failure else None, return_value=worker.voice_backend.VoiceBatchReport([])):
                 if failure:
                     self.assert_error("VOICE_FAILED", worker.handle_transcribe_messages,
                                       {"source": "wechat4", "conversationId": "c"}, self.context)

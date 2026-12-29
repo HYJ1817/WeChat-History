@@ -12,6 +12,7 @@ the app's private LOCALAPPDATA temporary root and are removed on close.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -76,6 +77,7 @@ from wechat_memory.offline_import import (  # noqa: E402
     load_json_file,
 )
 from wechat_memory import voice_backend  # noqa: E402
+from wechat_memory import message_workspace  # noqa: E402
 
 
 class WorkerError(Exception):
@@ -126,6 +128,16 @@ class _PrunePreviewToken:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class _VoiceRetry:
+    token: str
+    source: Any
+    source_session_id: str
+    profile: voice_backend.VoiceProfile
+    messages: tuple[Message, ...]
+    expires_at: float
+
+
 class Context:
     """Per-worker state plus the current request's progress channel."""
 
@@ -152,6 +164,8 @@ class Context:
         self.keyword_page_states: dict[str, _KeywordPageState] = {}
         self.progress: Callable[[int, int, str], None] | None = None
         self.request_id: str = ""
+        self.voice_retry: _VoiceRetry | None = None
+        self.voice_playbacks: dict[str, Path] = {}
         # Confirmation snapshots are deliberately process-local, bounded, and
         # short-lived. They never cross the JSON-lines boundary or reach logs.
         self.prune_previews: OrderedDict[str, _PrunePreviewToken] = OrderedDict()
@@ -160,6 +174,13 @@ class Context:
     def emit_progress(self, current: int, total: int, label: str) -> None:
         if self.progress is not None:
             self.progress(current, total, label)
+
+    def voice_cancelled(self) -> bool:
+        root = os.environ.get("WECHAT_MEMORY_TEMP_ROOT")
+        if not root or not self.request_id or not Path(root).is_absolute():
+            return False
+        name = hashlib.sha256(self.request_id.encode("utf-8")).hexdigest()
+        return (Path(root) / "voice-cancel" / name).is_file()
 
 
 # --------------------------------------------------------------------------- #
@@ -327,6 +348,7 @@ def _clear_keyword_pages(context: Context) -> None:
 
 def _activate_source(context: Context, source: str, *, force: bool = False) -> str:
     if context.active_source != source or force:
+        message_workspace.release_playbacks(context)
         if context.active_source == "offline" and context.offline_page_provider is not None:
             context.offline_page_provider.invalidate()
         if context.demo_page_provider is not None:
@@ -334,6 +356,7 @@ def _activate_source(context: Context, source: str, *, force: bool = False) -> s
             context.demo_page_provider = None
         context.search_cache.clear()
         context.ai_scopes.clear()
+        context.voice_retry = None
         _clear_keyword_pages(context)
         context.source_session_id = secrets.token_urlsafe(24)
         context.active_source = source
@@ -560,9 +583,13 @@ def handle_hello(payload: dict[str, Any], context: Context) -> dict[str, Any]:
     capabilities = [
         "demo", "wechat4", "offline_json", "accounts", "message_search", "message_pagination",
         "markdown_export", "json_export", "pdf_export", "png_pages",
-        "image_recovery", "voice_transcribe", "voice_model_selection", "tasks", "scenes", "delivery",
+        "image_recovery", "voice_transcribe", "voice_model_selection", "voice_batch_v2", "voice_search_transcripts",
+        "tasks", "scenes", "delivery",
+        "message_workspace_v1", "incremental_archive_v1",
         "progress_events", "global_message_search", "message_context", "message_body_chunks",
     ]
+    if os.environ.get("WECHAT_MEMORY_TEMP_ROOT"):
+        capabilities.append("voice_cancel_v1")
     for capability in ("message_cursor_pagination", "message_keyword_pagination", "ai_scope_v1", "message_row_refs_v1"):
         if any(capability in items for items in source_capabilities.values()):
             capabilities.append(capability)
@@ -1258,7 +1285,7 @@ def handle_search_messages(payload: dict[str, Any], context: Context) -> dict[st
         if set(payload) - common:
             raise WorkerError("INVALID_ARGUMENT", "搜索续页不能混入新的关键词、日期或排序条件。")
         return search_page(_search_session(payload, context, source), offset, limit)
-    if set(payload) - (common | {"query", "startDate", "endDate", "order"}):
+    if set(payload) - (common | {"query", "startDate", "endDate", "order", "includeTranscripts"}):
         raise WorkerError("INVALID_ARGUMENT", "全局搜索包含不受支持的条件。")
     if offset != 0:
         raise WorkerError("INVALID_ARGUMENT", "首次搜索的 offset 必须为 0。")
@@ -1274,9 +1301,11 @@ def handle_search_messages(payload: dict[str, Any], context: Context) -> dict[st
     if not isinstance(order, str) or order not in {"asc", "desc"}:
         raise WorkerError("INVALID_ARGUMENT", "order 必须是 asc 或 desc。")
     lower, upper = inclusive_bounds(_date_arg(payload, "startDate"), _date_arg(payload, "endDate"))
+    include_transcripts = _bool_arg(payload, "includeTranscripts", False)
     deadline = _time.monotonic() + SOFT_DEADLINE_SECONDS
     generations: Any = {}
     if source == "wechat4":
+        generations = _require_wechat(context).search_generations(include_transcripts)
         documents = _require_wechat(context).iter_search_documents(
             int(lower.timestamp()) if lower else None, int(upper.timestamp()) if upper else None,
             deadline=deadline, generations=generations,
@@ -1297,7 +1326,7 @@ def handle_search_messages(payload: dict[str, Any], context: Context) -> dict[st
             raise
     session = context.search_cache.create(
         source, context.source_session_id, hits, total, coverage, generations,
-        criteria_fingerprint=content_fingerprint(query, payload.get("startDate"), payload.get("endDate"), order),
+        criteria_fingerprint=content_fingerprint(query, payload.get("startDate"), payload.get("endDate"), order, include_transcripts),
     )
     try:
         result = search_page(session, 0, limit)
@@ -1441,10 +1470,10 @@ def _memory_verified_context(context, source, identity, before, after):
                            start > 0, end < len(conversation.messages))
 
 
-def _ai_source(source, context):
+def _ai_source(source, context, *, include_transcripts=False):
     if source == "wechat4":
         from wechat_memory.wechat4_source import LiveAiSource
-        return LiveAiSource(_require_wechat(context))
+        return LiveAiSource(_require_wechat(context), include_transcripts=include_transcripts)
     return _MemoryAiSource(context, source)
 
 
@@ -1506,7 +1535,8 @@ def handle_prepare_ai_scope(payload, context):
     start, end = _date_arg(payload, "startDate"), _date_arg(payload, "endDate")
     lower, upper = inclusive_bounds(start, end)
     return _ai_safe_call(lambda: context.ai_scopes.start(
-        _ai_source(source, context), source, context.source_session_id, conversation_id, mode,
+        _ai_source(source, context, include_transcripts=payload["includeTranscripts"]), source,
+        context.source_session_id, conversation_id, mode,
         start.isoformat() if start else None, end.isoformat() if end else None,
         int(lower.timestamp()) if lower else None, int(upper.timestamp()) if upper else None,
         tokens, payload["includeTranscripts"], request_id=context.request_id))
@@ -2258,13 +2288,29 @@ def handle_transcribe_messages(payload: dict[str, Any], context: Context) -> dic
     profile = _voice_profile(payload)
     conversation, messages = _real_export_models(context, payload)
     source = _require_wechat(context)
+    return _execute_voice_batch(context, source, messages, profile)
+
+
+def handle_retry_voice_transcription(payload: dict[str, Any], context: Context) -> dict[str, Any]:
+    if set(payload) != {"retryToken"} or not isinstance(payload["retryToken"], str):
+        raise WorkerError("INVALID_ARGUMENT", "重试只能使用上一批次的重试令牌，不能替换范围或模型。")
+    state = context.voice_retry
+    if (state is None or state.token != payload["retryToken"] or _time.monotonic() >= state.expires_at
+            or state.source is not context.wechat or state.source_session_id != context.source_session_id
+            or context.active_source != "wechat4"):
+        raise WorkerError("VOICE_RETRY_EXPIRED", "语音重试范围已失效，请重新选择会话并转写。")
+    return _execute_voice_batch(context, state.source, state.messages, state.profile)
+
+
+def _execute_voice_batch(context, source, messages, profile):
+    context.voice_retry = None
     if not source.voice_available:
         raise WorkerError("VOICE_UNAVAILABLE", "语音读取未启用。请重新连接并开启语音。")
     try:
         result = source.transcribe(
             messages, progress=context.emit_progress,
-            cancelled=lambda: False, model_root=_model_root(context),
-            profile=profile,
+            cancelled=context.voice_cancelled, model_root=_model_root(context),
+            profile=profile, batch_report=True,
         )
     except Exception as error:
         raise WorkerError(
@@ -2276,8 +2322,21 @@ def handle_transcribe_messages(payload: dict[str, Any], context: Context) -> dic
         # Regeneration may have written a partial transcript cache even if it
         # failed. Never keep a previous keyword match/display snapshot alive.
         _clear_keyword_pages(context)
-    transcribed = sum(1 for item in result if item.type is MessageType.VOICE and item.transcript)
-    return {"total": len(result), "transcribed": transcribed}
+        context.search_cache.clear()
+        context.ai_scopes.clear()
+    retry = result.retry_indices
+    token = None
+    if retry:
+        token = secrets.token_urlsafe(24)
+        context.voice_retry = _VoiceRetry(token, source, context.source_session_id, profile,
+            tuple(messages[index] for index in retry), _time.monotonic() + 1800)
+    return {"total": len(result.messages), "transcribed": result.cached + result.succeeded,
+            "voiceTotal": result.voice_total, "cached": result.cached, "succeeded": result.succeeded,
+            "failed": result.failed, "empty": result.empty, "unavailable": result.unavailable,
+            "unprocessed": len(result.unprocessed), "cancelled": result.cancelled, "retryToken": token,
+            "modelId": profile.id,
+            "failures": [{"index": failure.index + 1, "code": failure.code} for failure in result.failures[:50]],
+            "failureDetailsTruncated": result.failed > 50}
 
 
 HANDLERS = {
@@ -2316,8 +2375,13 @@ HANDLERS = {
     "voice_status": handle_voice_status,
     "prepare_voice_model": handle_prepare_voice_model,
     "transcribe_messages": handle_transcribe_messages,
+    "retry_voice_transcription": handle_retry_voice_transcription,
     "shutdown": lambda payload, context: {"shutdown": True},
 }
+
+for _workspace_command in message_workspace.COMMANDS:
+    HANDLERS[_workspace_command] = lambda payload, context, command=_workspace_command: message_workspace.dispatch(
+        command, payload, context, sys.modules[__name__])
 
 
 # --------------------------------------------------------------------------- #
@@ -2457,6 +2521,7 @@ def serve(stream_in: BinaryIO, stream_out: BinaryIO, demo_path: str,
                     traceback.print_exc(file=sys.stderr)
                     _write(stream_out, _failure(request_id, "INTERNAL_ERROR", "工作进程内部错误。"))
     finally:
+        message_workspace.release_playbacks(context)
         context.search_cache.clear()
         context.ai_scopes.clear()
         _clear_keyword_pages(context)

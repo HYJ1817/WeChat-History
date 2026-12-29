@@ -762,6 +762,18 @@ exit 0
 
 
 class StaticReleaseTests(unittest.TestCase):
+    def test_v050_has_matching_versioned_release_templates(self):
+        paths = ["scripts/Start-Portable-v0.5.0.cmd", "scripts/wechat-memory-setup-v0.5.0.nsi",
+                 "scripts/Package-Release.ps1", "scripts/release_tooling.py"]
+        root = HERE.parent
+        records = [{**TOOL.file_record(root / path), "path": path} for path in paths]
+        actual = TOOL.check_packaging_sources(root, {"files": records}, "0.5.0")
+        self.assertEqual(set(actual.values()), set(paths))
+        self.assertEqual((HERE / "Start-Portable-v0.5.0.cmd").read_bytes(),
+                         (HERE / "Start-Portable-v0.4.1.cmd").read_bytes())
+        self.assertEqual((HERE / "wechat-memory-setup-v0.5.0.nsi").read_bytes(),
+                         (HERE / "wechat-memory-setup-v0.4.1.nsi").read_bytes().replace(b"0.4.1", b"0.5.0"))
+
     def test_python_is_parseable_and_no_application_execution(self):
         tree = ast.parse((HERE / "release_tooling.py").read_text(encoding="utf-8-sig"))
         # This does not prove runtime acceptance; it prevents accidental direct

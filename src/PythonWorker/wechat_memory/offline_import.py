@@ -46,6 +46,7 @@ class JsonMessage:
     reply_to: str | None = None
     duration_ms: int | None = None
     transcript: str | None = None
+    archive_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -173,6 +174,7 @@ def _parse_message(raw: Any, conversation_id: str, *, allow_naive: bool, seen_id
         reply_to=reply_to,
         duration_ms=_optional_duration(raw),
         transcript=transcript,
+        archive_id=record_id if version == 2 else None,
     )
 
 

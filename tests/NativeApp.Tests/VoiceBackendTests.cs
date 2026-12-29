@@ -9,6 +9,59 @@ namespace NativeApp.Tests;
 
 public sealed class VoiceBackendTests
 {
+    [Theory]
+    [InlineData("{\"total\":1,\"transcribed\":0}")]
+    [InlineData("{\"total\":1,\"transcribed\":0,\"voiceTotal\":\"wrong\"}")]
+    [InlineData("{\"total\":1,\"transcribed\":0,\"voiceTotal\":1,\"cached\":0,\"succeeded\":0,\"failed\":1,\"empty\":0,\"unavailable\":0,\"unprocessed\":0,\"cancelled\":false,\"modelId\":\"whisper-small\",\"retryToken\":\"opaque\",\"failures\":[null],\"failureDetailsTruncated\":false}")]
+    public void InvalidDetailedBatchNeverBecomesACompletedBatch(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var error = Assert.Throws<WorkerException>(() => TranscribeResult.Parse(document.RootElement, true, "whisper-small"));
+        Assert.Equal("PROTOCOL_ERROR", error.Code);
+    }
+    [Fact]
+    public async Task PartialBatchShowsFailuresAndRetryCannotReplaceItsModelOrRange()
+    {
+        await using var app = new VoiceApp("batch");
+        await app.Vm.InitializeAsync();
+        app.Vm.EnableVoice = true;
+        await app.Vm.ConnectWechatCommand.ExecuteAsync(null);
+        await app.Vm.TranscribeCommand.ExecuteAsync(null);
+        Assert.Equal("", app.Vm.Error);
+        Assert.Contains("失败 1", app.Vm.VoiceBatchSummary);
+        Assert.Contains("未处理 1", app.Vm.VoiceBatchSummary);
+        Assert.Contains("第 2 条", app.Vm.VoiceFailureDetails);
+        Assert.True(app.Vm.CanRetryVoice);
+        app.Vm.SearchQuery = "new edited filter";
+        await app.Vm.RetryVoiceCommand.ExecuteAsync(null);
+        var retry = Assert.Single(app.Requests("retry_voice_transcription"));
+        Assert.Equal(new[] { "retryToken" }, retry.EnumerateObject().Select(property => property.Name));
+        Assert.Equal("", app.Vm.Error);
+        Assert.False(app.Vm.CanRetryVoice);
+        Assert.Contains("新成功 2", app.Vm.VoiceBatchSummary);
+    }
+
+    [Fact]
+    public async Task CancelWaitsForBatchResponseWithoutDisconnectingWorker()
+    {
+        await using var app = new VoiceApp("cancel");
+        await app.Vm.InitializeAsync();
+        app.Vm.EnableVoice = true;
+        await app.Vm.ConnectWechatCommand.ExecuteAsync(null);
+        var request = app.Vm.TranscribeCommand.ExecuteAsync(null);
+        for (int i = 0; i < 300 && !app.Vm.CanCancelVoice; i++) await Task.Delay(10);
+        Assert.True(app.Vm.CanCancelVoice);
+        app.Vm.CancelVoiceCommand.Execute(null);
+        await request.WaitAsync(TimeSpan.FromSeconds(8));
+        Assert.Equal("", app.Vm.Error);
+        Assert.True(app.Vm.IsConnected);
+        Assert.Contains("已停止", app.Vm.VoiceBatchSummary);
+        Assert.True(app.Vm.CanRetryVoice);
+        Assert.False(app.Vm.CanCancelVoice);
+        app.Vm.SelectedVoiceModel = app.Vm.VoiceModels.Single(model => model.Id == "tinyasr-zh");
+        Assert.False(app.Vm.CanRetryVoice);
+    }
+
     [Fact]
     public async Task OlderWorkerCannotSilentlyUseWhisperForTinyAsrSelection()
     {

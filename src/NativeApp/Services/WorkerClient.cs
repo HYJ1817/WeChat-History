@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -15,6 +16,7 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
     private readonly Task _stderr;
     private TaskCompletionSource<JsonElement>? _pending;
     private string? _pendingId;
+    private string? _pendingCommand;
     private WorkerException? _terminal;
     private string? _tempRoot;
     private bool _closing;
@@ -23,6 +25,8 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
     public int ProcessId => _process.Id;
     public string? TempRootPath => _tempRoot;
     public bool IsAvailable { get { lock (_sync) return _terminal is null && !_closing; } }
+    public bool IsTranscribing { get { lock (_sync) return _pending is not null && !_pending.Task.IsCompleted &&
+        _pendingCommand is "transcribe_messages" or "retry_voice_transcription"; } }
     public event Action<WorkerException>? Disconnected;
     public event Action? DiagnosticReceived;
     public event Action<WorkerProgress>? ProgressReceived;
@@ -113,6 +117,28 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
     public Task<JsonElement> RequestAsync(string command, object payload, TimeSpan? timeout = null)
         => RequestCoreAsync(command, payload, timeout, allowClosing: false);
 
+    public bool TryCancelTranscription()
+    {
+        lock (_sync)
+        {
+            if (_terminal is not null || _closing || _disposed || _pending is null || _pending.Task.IsCompleted ||
+                _pendingId is null || _pendingCommand is not ("transcribe_messages" or "retry_voice_transcription")) return false;
+            string? marker = VoiceCancelPath(_pendingId);
+            if (marker is null) return false;
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(marker)!);
+                File.WriteAllText(marker, "");
+                return true;
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or NotSupportedException)
+            { return false; }
+        }
+    }
+
+    private string? VoiceCancelPath(string id) => _tempRoot is null ? null : Path.Combine(_tempRoot,
+        "voice-cancel", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(id))).ToLowerInvariant());
+
     private async Task<JsonElement> RequestCoreAsync(string command, object payload, TimeSpan? timeout, bool allowClosing)
     {
         await _serial.WaitAsync().ConfigureAwait(false);
@@ -126,6 +152,7 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
                 if (_disposed || (_closing && !allowClosing)) throw new WorkerException("WORKER_EXITED", "工作进程已关闭。");
                 _pending = completion;
                 _pendingId = id;
+                _pendingCommand = command;
             }
             try
             {
@@ -152,7 +179,12 @@ public sealed class WorkerClient : IAsyncDisposable, IWorkerRequestClient
             }
             finally
             {
-                lock (_sync) { _pending = null; _pendingId = null; }
+                lock (_sync) { _pending = null; _pendingId = null; _pendingCommand = null; }
+                if (VoiceCancelPath(id) is { } marker)
+                {
+                    try { File.Delete(marker); }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+                }
             }
         }
         finally { _serial.Release(); }

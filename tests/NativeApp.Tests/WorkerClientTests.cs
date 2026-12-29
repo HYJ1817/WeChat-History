@@ -33,6 +33,24 @@ public class WorkerClientTests
         var e = await Assert.ThrowsAsync<WorkerException>(() => client.RequestAsync("hello", new { }));
         Assert.Equal("OUTPUT_NOT_WRITABLE", e.Code); Assert.True(client.IsAvailable);
     }
+    [Fact]
+    public async Task TranscriptionCancellationUsesOwnedMarkerAndKeepsWorkerConnected()
+    {
+        await using var client = Start("voice-cancel");
+        Assert.False(client.TryCancelTranscription());
+        TaskCompletionSource started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        client.ProgressReceived += _ => started.TrySetResult();
+        var request = client.RequestAsync("transcribe_messages", new { }, TimeSpan.FromSeconds(10));
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(client.TryCancelTranscription());
+        var result = await request.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(result.GetProperty("cancelled").GetBoolean());
+        Assert.True(client.IsAvailable);
+        Assert.False(client.TryCancelTranscription());
+        string root = Assert.IsType<string>(client.TempRootPath);
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(root, "voice-cancel")));
+        Assert.Equal("中文 😀", (await client.RequestAsync("hello", new { })).GetProperty("hello").GetString());
+    }
     [Theory] [InlineData("exit","WORKER_EXITED")] [InlineData("badjson","PROTOCOL_ERROR")] [InlineData("mismatch","PROTOCOL_ERROR")]
     public async Task ExitAndProtocolViolationFailPendingRequestAndState(string mode, string code)
     {
